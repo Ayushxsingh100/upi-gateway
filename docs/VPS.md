@@ -112,6 +112,8 @@ If you scale horizontally with multiple VPS instances behind a load balancer (su
 - If keys differ between nodes, requests routed to another node will fail to decrypt session cookies or database records, repeatedly logging users out.
 
 ### Key Rotation with `APP_PREVIOUS_KEYS`
+
+Before retiring a previous key, follow the [credential key guide](CREDENTIAL-KEYS.md) and run the active-key verification on the primary database while writes are paused.
 To rotate `APP_KEY` without terminating active merchant sessions:
 1. Generate a new key with `php artisan key:generate --show`.
 2. Move the old key to `APP_PREVIOUS_KEYS` in `.env` and set the new key:

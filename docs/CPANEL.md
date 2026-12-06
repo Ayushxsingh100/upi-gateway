@@ -192,6 +192,8 @@ If upgrading an existing cPanel installation that had `SESSION_ENCRYPT=false`:
 5. All newly written sessions are encrypted at rest immediately.
 
 ### Key Rotation (`APP_PREVIOUS_KEYS`)
+
+Before retiring a previous key, follow the [credential key guide](CREDENTIAL-KEYS.md). Ask the host to run the CLI verification if your account has no terminal.
 If you need to rotate `APP_KEY` due to key compromise or periodic security rotation:
 1. Run `php artisan key:generate --show` in Terminal (or SSH) to generate a new key.
 2. In `.env`, assign the old key to `APP_PREVIOUS_KEYS` and the new key to `APP_KEY`:

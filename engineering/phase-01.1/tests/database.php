@@ -30,6 +30,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
@@ -459,5 +460,24 @@ return [
         } finally {
             Model::encryptUsing(null);
         }
+    }),
+    'KEY-01' => inTransaction(function (): void {
+        $owner = merchant('phase23-credential-check');
+        $active = app('encrypter');
+        $old = new Encrypter(random_bytes(32), 'AES-256-CBC');
+        $ciphertext = $old->encryptString('synthetic-key-retirement-fixture');
+        $row = DB::table('users')->where('id', $owner->id);
+
+        $row->update(['sandbox_api_secret' => $ciphertext]);
+        same(1, Artisan::call('credentials:verify-active-key'));
+        same($ciphertext, $row->value('sandbox_api_secret'));
+        same(false, str_contains(Artisan::output(), 'synthetic-key-retirement-fixture'));
+
+        $row->update(['sandbox_api_secret' => $active->encryptString('synthetic-current')]);
+        same(0, Artisan::call('credentials:verify-active-key'));
+
+        $row->update(['sandbox_api_secret' => 'invalid-synthetic-ciphertext']);
+        same(1, Artisan::call('credentials:verify-active-key'));
+        same(false, str_contains(Artisan::output(), 'invalid-synthetic-ciphertext'));
     }),
 ];
