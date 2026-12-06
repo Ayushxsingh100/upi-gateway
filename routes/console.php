@@ -7,6 +7,7 @@ use App\Models\WebhookOutbox;
 use App\Services\OrderService;
 use App\Services\VerificationProcessInspector;
 use App\Services\WebhookOutboxDispatcher;
+use App\Support\RotatingBatch;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -77,12 +78,7 @@ Artisan::command('orders:check-pending', function (OrderService $orders) {
 
             $pendingMetrics['eligible'] = (clone $pendingQuery)->count();
 
-            $pendingOrders = (clone $pendingQuery)
-                ->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END ASC')
-                ->orderBy('last_checked_at', 'asc')
-                ->orderBy('id', 'asc')
-                ->limit($pendingBatchSize)
-                ->get();
+            $pendingOrders = RotatingBatch::select($pendingQuery, 'scheduler:orders:pending-cursor', $pendingBatchSize);
 
             $pendingMetrics['selected'] = $pendingOrders->count();
 
@@ -104,14 +100,11 @@ Artisan::command('orders:check-pending', function (OrderService $orders) {
                     // Invalid legacy account assignments must not stop expiry
                     // and verification of the other merchants' pending orders.
                     $pendingMetrics['rejected']++;
-                    // Advance last_checked_at so misconfigured accounts cannot starve other pending orders
-                    Order::whereKey($order->id)->update(['last_checked_at' => now()]);
                     Log::warning('Pending order verification rejected', $orders->verificationLogContext($order) + [
                         'validation_fields' => array_keys($e->errors()),
                     ]);
                 } catch (Throwable $e) {
                     $pendingMetrics['failed']++;
-                    Order::whereKey($order->id)->update(['last_checked_at' => now()]);
                     Log::error('Scheduled order verification failed', [
                         'order_id' => $order->id,
                         'exception_type' => get_class($e),
@@ -147,12 +140,7 @@ Artisan::command('orders:check-pending', function (OrderService $orders) {
 
             $lateMetrics['eligible'] = (clone $lateQuery)->count();
 
-            $lateOrders = (clone $lateQuery)
-                ->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END ASC')
-                ->orderBy('last_checked_at', 'asc')
-                ->orderBy('id', 'asc')
-                ->limit($lateBatchSize)
-                ->get();
+            $lateOrders = RotatingBatch::select($lateQuery, 'scheduler:orders:late-cursor', $lateBatchSize);
 
             $lateMetrics['selected'] = $lateOrders->count();
 
@@ -173,7 +161,6 @@ Artisan::command('orders:check-pending', function (OrderService $orders) {
                     // checkLatePayment already logged safe account/environment context and updated last_checked_at.
                 } catch (Throwable $e) {
                     $lateMetrics['failed']++;
-                    Order::whereKey($order->id)->update(['last_checked_at' => now()]);
                     Log::error('Scheduled late payment verification failed', [
                         'order_id' => $order->id,
                         'payment_account_id' => $order->payment_account_id,

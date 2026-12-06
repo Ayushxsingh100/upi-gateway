@@ -291,6 +291,46 @@ return [
         same(false, WebhookOutbox::where('order_id', $order->id)->exists());
         same($lease->generation + 1, $service->acquireVerificationLease($order)?->generation);
     }),
+    'BUDGET-01' => inTransaction(function (OrderService $service): void {
+        $order = hostedOrder($service, 'phase3-allocation-overage');
+        $order->forceFill(['status' => Order::EXPIRED, 'expires_at' => now()->subMinute()])->save();
+        $order->paymentAccount->update(['daily_limit' => '1.00']);
+        raises(ValidationException::class, fn () => $service->create($order->user, [
+            'amount' => '15.25', 'payment_account_id' => $order->payment_account_id,
+        ]));
+        $lease = setFixtureLease($order);
+        $evidence = VerificationResult::fromPhonePePg($order, '15.25', null, 'synthetic-overage',
+            occurredAt: CarbonImmutable::instance(now()));
+        same(Order::PAID, $service->markPaid($order, $evidence, $lease)->status);
+        same(1, WebhookOutbox::where('order_id', $order->id)->where('event', 'order.paid')->count());
+    }),
+    'SCHED-01' => inTransaction(function (OrderService $service): void {
+        Cache::forget('scheduler:orders:pending-cursor');
+        $previous = config('gateway.pending_verification_batch_size');
+        config(['gateway.pending_verification_batch_size' => 1]);
+        try {
+            $blocked = [];
+            foreach (['a', 'b'] as $suffix) {
+                $order = hostedOrder($service, 'phase3-scheduler-blocked-'.$suffix);
+                setFixtureLease($order);
+                $blocked[] = $order;
+            }
+            $eligible = $service->create(merchant('phase3-scheduler-suffix'), ['amount' => '15.25'], Order::SANDBOX);
+            $eligible->forceFill(['expires_at' => now()->subMinute()])->save();
+
+            for ($i = 0; $i < 3; $i++) {
+                same(0, Artisan::call('orders:check-pending'));
+            }
+            same(Order::EXPIRED, $eligible->fresh()->status);
+            foreach ($blocked as $order) {
+                same(Order::PENDING, $order->fresh()->status);
+                same(null, $order->fresh()->last_checked_at);
+            }
+        } finally {
+            config(['gateway.pending_verification_batch_size' => $previous]);
+            Cache::forget('scheduler:orders:pending-cursor');
+        }
+    }),
     'SB-03' => reconciliationTransaction(function (OrderService $service): void {
         $owner = merchant('phase11-sandbox-webhook');
         $owner->forceFill([
@@ -458,6 +498,42 @@ return [
         $migration = require database_path('migrations/2026_11_20_000001_create_archived_webhook_records.php');
         raises(RuntimeException::class, fn () => $migration->down());
         same(true, DB::table('archived_webhook_logs')->where('id', $ids[1])->exists());
+    }),
+    'RET-02' => inTransaction(function (OrderService $service): void {
+        Cache::forget('webhooks:retention:log-cursor');
+        [$order, $event] = sandboxEvent($service, merchant('phase3-archive-conflict'));
+        $past = now()->subDays(90);
+        $order->forceFill(['paid_at' => $past])->save();
+        $event->forceFill(['status' => 'delivered', 'delivered_at' => $past])->save();
+        $log = [
+            'order_id' => $order->id,
+            'event' => 'order.paid',
+            'url' => 'https://example.invalid/webhook',
+            'payload' => '{}',
+            'created_at' => $past,
+            'updated_at' => $past,
+        ];
+        $conflicts = [];
+        for ($i = 0; $i < 2; $i++) {
+            $id = DB::table('webhook_logs')->insertGetId($log);
+            $conflicts[] = $id;
+            DB::table('archived_webhook_logs')->insert(['id' => $id, 'url' => 'https://other.invalid/webhook'] + $log);
+        }
+        $eligible = DB::table('webhook_logs')->insertGetId($log);
+        $retention = app(WebhookRetentionService::class);
+        try {
+            same(0, $retention->pruneEligibleLogs(1));
+            same(0, $retention->pruneEligibleLogs(1));
+            same(1, $retention->pruneEligibleLogs(1));
+            same(0, $retention->pruneEligibleLogs(1));
+            same(2, DB::table('webhook_logs')->whereIn('id', $conflicts)->count());
+            same(2, DB::table('archived_webhook_logs')->whereIn('id', $conflicts)
+                ->where('url', 'https://other.invalid/webhook')->count());
+            same(false, DB::table('webhook_logs')->where('id', $eligible)->exists());
+            same(1, DB::table('archived_webhook_logs')->where('id', $eligible)->count());
+        } finally {
+            Cache::forget('webhooks:retention:log-cursor');
+        }
     }),
     'OPS-01' => inTransaction(function (): void {
         $base = storage_path('app/private/phase11-'.bin2hex(random_bytes(6)));
