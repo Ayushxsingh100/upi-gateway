@@ -351,7 +351,7 @@ Artisan::command('webhooks:retry {eventId}', function (string $eventId) {
         return 1;
     }
     // Do not clear active dispatcher claims. They recover on their own lease.
-    // Reset dispatch_attempts to 0 so manual retry establishes a fresh generation budget.
+    // Reset only the retry budget. Keep the monotonic publication generation intact.
     $updated = WebhookOutbox::whereKey($event->id)->whereNull('delivered_at')
         ->where(fn ($q) => $q->whereNull('claimed_at')->orWhere('claimed_at', '<=', now()->subSeconds(config('webhooks.claim_seconds'))))
         ->update(['status' => 'pending', 'available_at' => now(), 'claim_token' => null, 'claimed_at' => null, 'dispatch_attempts' => 0, 'last_error' => null]);
