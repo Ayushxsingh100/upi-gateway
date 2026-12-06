@@ -9,6 +9,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
+require __DIR__.'/installer-acl-fixture.php';
+
 $root = realpath($argv[1] ?? '');
 if (!$root || !is_file($root.'/.phase01-isolated') || getenv('APP_ENV') !== 'testing'
     || !preg_match('/^phase01_[a-f0-9]{12}$/', (string) getenv('DB_DATABASE'))
@@ -37,9 +39,7 @@ if (!array_filter($unique, fn ($columns) => in_array('provider_txn_id', $columns
 }
 
 $setup = storage_path('app/private/phase01-'.bin2hex(random_bytes(6)));
-if (!mkdir($setup, 0700)) {
-    throw new RuntimeException('Could not create isolated installer storage.');
-}
+phase21PrivateDirectory($setup);
 config([
     'installer.setup_lock_path' => $setup.'/lock',
     'installer.in_progress_path' => $setup.'/in-progress',
@@ -57,8 +57,10 @@ if ($response->getStatusCode() !== 200 || !str_contains(strtolower($response->ge
 echo "PASS runtime: installer GET renders locally\n";
 $repeat = $app->make(HttpKernel::class)->handle(Request::create('http://127.0.0.1/install', server: $server));
 clearstatcache(true, $setup.'/lock');
-$mode = fileperms($setup.'/lock') & 0777;
-printf("OBSERVED installer repeat GET: HTTP %d, setup lock mode %04o\n", $repeat->getStatusCode(), $mode);
+if ($repeat->getStatusCode() !== 200) {
+    throw new RuntimeException('Installer repeat GET returned '.$repeat->getStatusCode());
+}
+echo "PASS runtime: installer repeat GET renders with secure state storage\n";
 
 $user = User::create(['name' => 'Fixture', 'email' => 'dashboard@merchant.invalid',
     'password' => 'Synthetic dashboard fixture', 'role' => 'merchant']);

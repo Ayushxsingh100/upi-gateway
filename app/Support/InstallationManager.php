@@ -341,29 +341,106 @@ class InstallationManager
         ];
     }
 
-    public function isRequestAuthorized($request = null): bool
+    public const OPERATOR_GRANT = 'installer.operator_grant';
+
+    private const OPERATOR_MAX_FAILURES = 5;
+
+    private const OPERATOR_RETRY_SECONDS = 60;
+
+    public function allowsSetupTransport(array $server, string $url): bool
     {
-        if (is_object($request) && method_exists($request, 'session')) {
-            $session = $request->session();
-            if (is_object($session) && method_exists($session, 'get') && $session->get('installer.setup_authorized') === true) {
-                return true;
-            }
-        } elseif (! empty($_SESSION['_installer_setup_authorized'])) {
+        // This header can be supplied by a browser and cannot establish TLS.
+        unset($server['HTTP_HTTPS']);
+        $peer = (string) ($server['REMOTE_ADDR'] ?? '');
+
+        return $this->isHttps($server) || (DeploymentUrl::isLocalUrl($url)
+            && ($this->ipInRange($peer, '127.0.0.0/8') || $peer === '::1'));
+    }
+
+    public function setupSessionStorageIsPrivate($request = null): bool
+    {
+        $path = $request === null ? session_save_path() : config('session.files');
+        if ($request !== null && config('session.driver') === 'array' && app()->environment('testing')) {
             return true;
         }
+        return is_string($path) && $this->privateDirectoryIsValid($path, 0077);
+    }
 
-        return false;
+    public function isRequestAuthorized($request = null): bool
+    {
+        $grant = $request === null
+            ? ($_SESSION[self::OPERATOR_GRANT] ?? null)
+            : $request->session()->get(self::OPERATOR_GRANT);
+
+        if (! is_string($grant) || ! $this->setupSessionStorageIsPrivate($request)
+            || ($request !== null && ! $this->allowsSetupTransport($request->server(), $request->url()))) {
+            return false;
+        }
+
+        $record = $this->readTokenRecord();
+
+        return $record !== null && $record['expires'] > time()
+            && hash_equals(hash('sha256', $record['token']), $grant);
+    }
+
+    /**
+     * Redeem a code read by the operator from private server storage. The
+     * rotated code is never sent to the client or stored in its session.
+     */
+    public function authorizeOperator(#[\SensitiveParameter] mixed $code, string $peer = ''): ?string
+    {
+        $address = @inet_pton($peer);
+        $bucket = substr(hash('sha256', $address === false ? '' : $address), 0, 2);
+
+        return $this->withSetupLock(function ($handle) use ($code, $bucket): ?string {
+            if ($this->isInstalled()) {
+                return null;
+            }
+            rewind($handle);
+            $contents = stream_get_contents($handle, 16385);
+            $attempts = $contents === '' ? [] : json_decode((string) $contents, true);
+            if (! is_array($attempts) || strlen((string) $contents) > 16384) {
+                throw new RuntimeException('Installer retry state is unavailable.');
+            }
+            $now = time();
+            $attempts = array_filter($attempts, static fn ($entry) => ($entry['until'] ?? 0) > $now);
+            $window = $attempts[$bucket] ?? ['until' => $now + self::OPERATOR_RETRY_SECONDS, 'count' => 0];
+            abort_if($window['count'] >= self::OPERATOR_MAX_FAILURES, 429, 'Too many setup attempts.', [
+                'Retry-After' => (string) ($window['until'] - $now),
+            ]);
+
+            $record = $this->readTokenRecord();
+            if (! is_string($code) || ! preg_match('/^[a-f0-9]{64}$/D', $code)
+                || $record === null || $record['expires'] <= $now
+                || ! hash_equals($record['token'], $code)) {
+                $window['count']++;
+                $attempts[$bucket] = $window;
+                $encoded = json_encode($attempts, JSON_THROW_ON_ERROR);
+                if (strlen($encoded) > 16384 || ! rewind($handle)
+                    || fwrite($handle, $encoded) !== strlen($encoded)
+                    || ! ftruncate($handle, strlen($encoded)) || ! fflush($handle)) {
+                    throw new RuntimeException('Installer retry state could not be saved.');
+                }
+
+                return null;
+            }
+
+            return hash('sha256', $this->writeTokenRecord());
+        });
+    }
+
+    public function withAuthorizedSetup($request, callable $callback): mixed
+    {
+        return $this->withSetupLock(function () use ($request, $callback): mixed {
+            abort_unless($this->isRequestAuthorized($request) && ! $this->isInstalled(), 403);
+
+            return $callback();
+        });
     }
 
     public function hasIncompleteSetup(): bool
     {
-        $path = $this->inProgressPath();
-        if (! $this->privateFileIsValid($path) && is_file($path) && ! is_link($path)) {
-            @chmod($path, 0600);
-            clearstatcache(true, $path);
-        }
-
-        return $this->privateFileIsValid($path);
+        return $this->privateFileIsValid($this->inProgressPath());
     }
 
     private function inProgressPath(): string
@@ -373,6 +450,9 @@ class InstallationManager
 
     private function createPrivateFile(string $path, string $contents): void
     {
+        if (! $this->privateDirectoryIsValid(dirname($path), 0022)) {
+            throw new RuntimeException('Installer file directory is unsafe.');
+        }
         $previousUmask = umask(0077);
         try {
             $handle = @fopen($path, 'x');
@@ -383,26 +463,74 @@ class InstallationManager
             throw new RuntimeException('Installer private file could not be created.');
         }
         try {
-            if (! chmod($path, 0600) || fwrite($handle, $contents) !== strlen($contents)) {
+            if (PHP_OS_FAMILY !== 'Windows' && ! chmod($path, 0600)) {
+                throw new RuntimeException('Installer private file permissions could not be set.');
+            }
+            if (! $this->privateFileIsValid($path) || fwrite($handle, $contents) !== strlen($contents) || ! fflush($handle)) {
                 throw new RuntimeException('Installer private file could not be saved.');
             }
         } catch (Throwable $e) {
+            fclose($handle);
             @unlink($path);
             throw $e;
-        } finally {
-            fclose($handle);
         }
+        fclose($handle);
     }
 
     public function privateFileIsValid(string $path): bool
     {
+        clearstatcache(true, $path);
         if (is_link($path) || ! is_file($path)) {
             return false;
+        }
+        if (PHP_OS_FAMILY === 'Windows') {
+            $directory = realpath(dirname($path));
+
+            return $directory !== false && $this->isOutsidePublicDirectories($directory)
+                && WindowsInstallerAcl::isPrivate($path, false);
         }
         $stat = @stat($path);
 
         return $stat !== false && ($stat['mode'] & 0777) === 0600
+            && $this->privateDirectoryIsValid(dirname($path), 0022)
             && (! function_exists('posix_geteuid') || $stat['uid'] === posix_geteuid());
+    }
+
+    private function privateDirectoryIsValid(string $path, int $disallowedMode): bool
+    {
+        clearstatcache(true, $path);
+        $directory = realpath($path);
+        if ($directory === false || ! is_dir($directory) || is_link($path)
+            || ! $this->isOutsidePublicDirectories($directory)) {
+            return false;
+        }
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            return WindowsInstallerAcl::isPrivate($path, true);
+        }
+        $stat = @stat($directory);
+
+        return $stat !== false && ($stat['mode'] & $disallowedMode) === 0
+            && (! function_exists('posix_geteuid') || $stat['uid'] === posix_geteuid());
+    }
+
+    private function isOutsidePublicDirectories(string $directory): bool
+    {
+        $windows = PHP_OS_FAMILY === 'Windows';
+        $normalize = static function (string $value) use ($windows): string {
+            $value = rtrim(str_replace('\\', '/', $value), '/');
+
+            return $windows ? strtolower($value) : $value;
+        };
+        $resolved = $normalize($directory);
+        foreach ([public_path(), storage_path('app/public')] as $public) {
+            $served = $normalize(realpath($public) ?: $public);
+            if ($resolved === $served || str_starts_with($resolved, $served.'/')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public function setupTokenPath(): string
@@ -414,47 +542,34 @@ class InstallationManager
     {
         $path = $this->setupTokenPath();
         if (! $this->privateFileIsValid($path)) {
-            if (is_file($path) && ! is_link($path)) {
-                @chmod($path, 0600);
-                clearstatcache(true, $path);
-            }
-            if (! $this->privateFileIsValid($path)) {
-                return null;
-            }
-        }
-        $content = (string) @file_get_contents($path);
-        $parts = explode(':', $content, 2);
-        if (count($parts) !== 2 || ! preg_match('/^[a-f0-9]{64}$/', $parts[0]) || ! ctype_digit($parts[1])) {
             return null;
         }
 
-        return ['token' => $parts[0], 'expires' => (int) $parts[1]];
+        // Older records may already have been sent to a visitor. Require the
+        // new marker so ensureSetupState replaces them before any redemption.
+        $content = @file_get_contents($path);
+        if (! is_string($content) || ! preg_match('/^([a-f0-9]{64}):([0-9]{1,12}):2$/D', $content, $matches)) {
+            return null;
+        }
+
+        return ['token' => $matches[1], 'expires' => (int) $matches[2]];
     }
 
     private function writeTokenRecord(): string
     {
-        $ttl = (int) config('installer.setup_token_ttl', 3600);
-        if ($ttl < 1) {
-            $ttl = 3600;
-        }
+        $ttl = max(1, (int) config('installer.setup_token_ttl', 3600));
         $token = bin2hex(random_bytes(32));
-        $contents = $token.':'.(time() + $ttl);
+        $contents = $token.':'.(time() + $ttl).':2';
         $path = $this->setupTokenPath();
         if (file_exists($path) || is_link($path)) {
-            if (is_file($path) && ! is_link($path)) {
-                @chmod($path, 0600);
-                clearstatcache(true, $path);
-            }
             if (! $this->privateFileIsValid($path)) {
-                @unlink($path);
+                throw new RuntimeException('Installer operator code file is unsafe.');
             }
-        }
-        if (file_exists($path)) {
             $temporary = $path.'.'.bin2hex(random_bytes(8));
             $this->createPrivateFile($temporary, $contents);
-            if (! rename($temporary, $path)) {
+            if (! @rename($temporary, $path)) {
                 @unlink($temporary);
-                throw new RuntimeException('Installer token could not be rotated.');
+                throw new RuntimeException('Installer operator code could not be rotated.');
             }
         } else {
             $this->createPrivateFile($path, $contents);
@@ -463,90 +578,39 @@ class InstallationManager
         return $token;
     }
 
-    public function ensureSetupToken(): string
-    {
-        if ($this->isInstalled()) {
-            return '';
-        }
-
-        return $this->withSetupLock(function (): string {
-            $record = $this->readTokenRecord();
-            if ($record === null || $record['expires'] <= time()) {
-                return $this->writeTokenRecord();
-            }
-
-            return $record['token'];
-        });
-    }
-
-    public function getSetupToken(): ?string
-    {
-        $record = $this->readTokenRecord();
-        if ($record !== null && $record['expires'] > time()) {
-            return $record['token'];
-        }
-
-        return null;
-    }
-
-    public function validSetupToken(?string $token): bool
-    {
-        if (! is_string($token) || ! preg_match('/^[a-f0-9]{64}$/', $token)) {
-            return false;
-        }
-
-        $record = $this->readTokenRecord();
-
-        return $record !== null && $record['expires'] > time() && hash_equals($record['token'], $token);
-    }
-
-    public function consumeSetupToken(?string $token): bool
-    {
-        return $this->withSetupLock(function () use ($token): bool {
-            if ($this->isInstalled()) {
-                return false;
-            }
-            if (! $this->validSetupToken($token)) {
-                return false;
-            }
-            $this->writeTokenRecord();
-
-            return true;
-        });
-    }
-
     public function withSetupLock(callable $callback): mixed
     {
         $path = config('installer.setup_lock_path', storage_path('installer-setup-lock'));
-        if (file_exists($path) || is_link($path)) {
-            if (! $this->privateFileIsValid($path)) {
-                if (is_file($path) && ! is_link($path)) {
-                    @chmod($path, 0600);
-                    clearstatcache(true, $path);
-                }
-                if (! $this->privateFileIsValid($path)) {
-                    throw new RuntimeException('Installer lock file is unsafe.');
-                }
-            }
-        } else {
+        if (! file_exists($path) && ! is_link($path)) {
             try {
                 $this->createPrivateFile($path, '');
             } catch (RuntimeException $e) {
-                if (is_file($path) && ! is_link($path)) {
-                    @chmod($path, 0600);
-                    clearstatcache(true, $path);
-                }
                 if (! $this->privateFileIsValid($path)) {
                     throw $e;
                 }
             }
         }
+        if (! $this->privateFileIsValid($path)) {
+            throw new RuntimeException('Installer lock file is unsafe.');
+        }
         $handle = @fopen($path, 'r+');
-        if ($handle === false || ! flock($handle, LOCK_EX)) {
-            throw new RuntimeException('Installer lock could not be acquired.');
+        if ($handle === false) {
+            throw new RuntimeException('Installer lock could not be opened.');
         }
         try {
-            return $callback();
+            if (! flock($handle, LOCK_EX)) {
+                throw new RuntimeException('Installer lock could not be acquired.');
+            }
+            $opened = fstat($handle);
+            if (! $this->privateFileIsValid($path)) {
+                throw new RuntimeException('Installer lock file is unsafe.');
+            }
+            $named = @stat($path);
+            if ($opened === false || $named === false || $opened['dev'] !== $named['dev'] || $opened['ino'] !== $named['ino']) {
+                throw new RuntimeException('Installer lock file changed.');
+            }
+
+            return $callback($handle);
         } finally {
             flock($handle, LOCK_UN);
             fclose($handle);
@@ -1423,7 +1487,7 @@ class InstallationManager
         DB::purge('mysql');
     }
 
-    public function testDatabaseConnection(array $data): void
+    public function testDatabaseConnection(#[\SensitiveParameter] array $data): void
     {
         if (! $this->isAllowedDatabaseHost($data['db_host'] ?? '')) {
             throw new RuntimeException('Database host must be local (127.0.0.1 or localhost) for security during web installation.');
@@ -1453,11 +1517,7 @@ class InstallationManager
             return false;
         }
         if (! $this->privateFileIsValid($envPath)) {
-            @chmod($envPath, 0600);
-            clearstatcache(true, $envPath);
-            if (! $this->privateFileIsValid($envPath)) {
-                return false;
-            }
+            return false;
         }
 
         try {
@@ -1497,7 +1557,7 @@ class InstallationManager
         }
     }
 
-    public function writeEnvironment(array $data): void
+    public function writeEnvironment(#[\SensitiveParameter] array $data): void
     {
         $data['app_url'] = rtrim(trim($data['app_url']), '/');
         $data['app_url'] = DeploymentUrl::normalize($data['app_url']);
@@ -1506,6 +1566,9 @@ class InstallationManager
         }
         $path = $this->envPath();
         $template = base_path('.env.example');
+        if ((file_exists($path) || is_link($path)) && ! $this->privateFileIsValid($path)) {
+            throw new RuntimeException('The existing environment file is not private.');
+        }
         $env = is_file($path) ? file_get_contents($path) : file_get_contents($template);
 
         if ($env === false) {
@@ -1562,13 +1625,9 @@ class InstallationManager
             throw new RuntimeException('The environment directory is not writable.');
         }
 
-        $temporary = tempnam($directory, '.env-install-');
-        if ($temporary === false || file_put_contents($temporary, $env, LOCK_EX) === false) {
-            throw new RuntimeException('The environment file could not be written.');
-        }
-
-        chmod($temporary, 0600);
-        if (! rename($temporary, $path)) {
+        $temporary = $directory.DIRECTORY_SEPARATOR.'.env-install-'.bin2hex(random_bytes(16));
+        $this->createPrivateFile($temporary, $env);
+        if (! @rename($temporary, $path)) {
             @unlink($temporary);
             throw new RuntimeException('The environment file could not be replaced.');
         }
@@ -1590,23 +1649,7 @@ class InstallationManager
     public function markInstalled(): void
     {
         $path = $this->installedPath();
-        $directory = dirname($path);
-
-        if (! is_dir($directory) || ! is_writable($directory)
-            || file_put_contents($path, now()->toIso8601String(), LOCK_EX) === false) {
-            throw new RuntimeException('Installation could not be finalized.');
-        }
-
-        chmod($path, 0600);
-
-        $lockPath = config('installer.setup_lock_path', storage_path('installer-setup-lock'));
-        if (file_put_contents($lockPath, now()->toIso8601String(), LOCK_EX) !== false) {
-            @chmod($lockPath, 0600);
-        }
-
-        if (is_file($this->envPath())) {
-            @chmod($this->envPath(), 0600);
-        }
+        $this->createPrivateFile($path, now()->toIso8601String());
 
         @unlink($this->inProgressPath());
         @unlink($this->setupTokenPath());

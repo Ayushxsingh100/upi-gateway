@@ -46,8 +46,13 @@ const env = {
 const invoke = (command, args, options = {}) => spawnSync(command, args, {
   cwd: root, env, encoding: 'utf8', windowsHide: true, ...options,
 });
-function step(args) {
-  const result = invoke(php, [...runtime, ...args]);
+function step(args, installerAcl = false) {
+  // Only installer checks may invoke the fixed local ACL verifier. Network
+  // transports stay disabled, and the provider/database suite stays process-free.
+  const restrictions = installerAcl
+    ? ['-d', 'allow_url_fopen=0', '-d', 'disable_functions='+noNetwork.split(',').filter(name => name !== 'proc_open').join(',')]
+    : runtime;
+  const result = invoke(php, [...restrictions, ...args]);
   process.stdout.write(result.stdout ?? '');
   process.stderr.write(result.stderr ?? '');
   if (result.status !== 0) throw new Error('PHP step failed: '+args.join(' '));
@@ -119,8 +124,11 @@ try {
   step(['artisan', 'migrate', '--force', '--no-interaction']);
   step(['artisan', 'route:list', '--except-vendor']);
   step(['artisan', 'schedule:list']);
-  step([join(repo, 'engineering', 'phase-01', 'tests', 'smoke.php'), root]);
+  step([join(repo, 'engineering', 'phase-01', 'tests', 'smoke.php'), root], true);
   step([...cases, '--mysql']);
+  if (process.argv.includes('--phase21')) {
+    step([join(repo, 'engineering', 'phase-01', 'tests', 'installer-hardening.php'), root], true);
+  }
 } finally {
   if (created) {
     const cleanup = invoke(mysql, localMysql, { input: "DROP DATABASE "+dbName+"; DROP USER '"+dbUser+"'@'localhost';" });
