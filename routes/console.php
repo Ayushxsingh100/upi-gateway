@@ -246,7 +246,14 @@ Artisan::command('orders:recover-verification-lease {order} {execution} {generat
             return false;
         }
         if ($locked->status !== Order::PENDING) {
-            return false;
+            if (! $locked->canRecoverLatePayment()) {
+                return false;
+            }
+            try {
+                $locked->paymentAccount->assertCompatibleWithOrder($locked);
+            } catch (ValidationException) {
+                return false;
+            }
         }
 
         $sameNode = $locked->verification_node_id !== null
@@ -317,7 +324,7 @@ Artisan::command('orders:recover-verification-lease {order} {execution} {generat
     $this->info('The confirmed-stopped execution lease was cleared. A later check may acquire a new generation.');
 
     return 0;
-})->purpose('Recover an expired pending-order verification lease after its exact owner is confirmed stopped');
+})->purpose('Recover an abandoned verification lease on a pending or still-recoverable expired order');
 
 Artisan::command('app:create-admin {email} {--name=Admin}', function (string $email) {
     $password = $this->secret('Password (min 10 chars)');

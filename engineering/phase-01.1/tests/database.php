@@ -15,6 +15,7 @@ use App\Models\AdminAuditLog;
 use App\Models\Order;
 use App\Models\PaymentAccount;
 use App\Models\User;
+use App\Models\VerificationLeaseRecoveryAudit;
 use App\Models\WebhookOutbox;
 use App\Services\OrderService;
 use App\Services\VerificationProcessInspector;
@@ -260,6 +261,35 @@ return [
         same([$provider->id], Order::query()->recoverableExpired()->pluck('id')->all());
         same(Order::EXPIRED, $service->check($manual)->status);
         same(Order::EXPIRED, $service->check($sandbox)->status);
+    }),
+    'LEASE-01' => inTransaction(function (OrderService $service): void {
+        $order = hostedOrder($service, 'phase3-lease-recovery');
+        $lease = setFixtureLease($order);
+        $order->forceFill([
+            'status' => Order::EXPIRED,
+            'expires_at' => now()->subDays(2),
+            'verification_expires_at' => now()->subMinute(),
+        ])->save();
+        $arguments = [
+            'order' => (string) $order->id,
+            'execution' => $lease->token,
+            'generation' => (string) $lease->generation,
+            'operator' => 'fixture operator',
+            'reason' => 'fixture shutdown was confirmed',
+            '--confirm-stopped' => true,
+        ];
+        same(1, Artisan::call('orders:recover-verification-lease', $arguments + ['--confirm-node-shutdown' => true]));
+        $order->forceFill(['expires_at' => now()->subMinute()])->save();
+        same(1, Artisan::call('orders:recover-verification-lease', $arguments));
+        same($lease->token, $order->fresh()->verification_token);
+        same(0, Artisan::call('orders:recover-verification-lease', $arguments + ['--confirm-node-shutdown' => true]));
+        $order->refresh();
+        same(null, $order->verification_token);
+        same($lease->generation, $order->verification_generation);
+        same($lease->generation, (int) VerificationLeaseRecoveryAudit::where('order_id', $order->id)->sole()->previous_generation);
+        same(Order::EXPIRED, $order->status);
+        same(false, WebhookOutbox::where('order_id', $order->id)->exists());
+        same($lease->generation + 1, $service->acquireVerificationLease($order)?->generation);
     }),
     'SB-03' => reconciliationTransaction(function (OrderService $service): void {
         $owner = merchant('phase11-sandbox-webhook');
