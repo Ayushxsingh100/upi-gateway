@@ -155,9 +155,29 @@ class WebhookRetentionService
         $graceHours = max(0, (int) config('gateway.late_payment_grace_hours', 24));
         $skewSeconds = max(0, (int) config('gateway.evidence_clock_skew_seconds', 300));
         $lateRecoveryBufferSeconds = ($graceHours * 3600) + $skewSeconds;
+        $expiryCutoff = $cutoff->copy()->subSeconds($lateRecoveryBufferSeconds);
 
         $candidateLogs = DB::table('webhook_logs')
             ->where('created_at', '<=', $cutoff)
+            ->whereExists(function ($orders) use ($cutoff, $expiryCutoff) {
+                $orders->selectRaw('1')->from('orders')
+                    ->whereColumn('orders.id', 'webhook_logs.order_id')
+                    ->where(function ($eligible) use ($cutoff, $expiryCutoff) {
+                        $eligible->where(fn ($q) => $q->where('status', Order::PAID)
+                            ->where('paid_at', '<=', $cutoff))
+                            ->orWhere(fn ($q) => $q->where('status', Order::EXPIRED)
+                                ->whereRaw('COALESCE(original_expires_at, expires_at) <= ?', [$expiryCutoff]))
+                            ->orWhere(fn ($q) => $q->where('status', Order::FAILED)
+                                ->where('environment', Order::SANDBOX)
+                                ->where('sandbox_simulated_at', '<=', $cutoff));
+                    });
+            })
+            ->whereNotExists(function ($outbox) {
+                $outbox->selectRaw('1')->from('webhook_outbox')
+                    ->whereColumn('webhook_outbox.order_id', 'webhook_logs.order_id')
+                    ->where(fn ($q) => $q->whereNull('delivered_at')
+                        ->orWhereNull('status')->orWhere('status', '!=', 'delivered'));
+            })
             ->orderBy('id')
             ->limit($chunkSize)
             ->get();

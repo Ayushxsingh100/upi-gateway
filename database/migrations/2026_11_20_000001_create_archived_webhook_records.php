@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -50,7 +51,17 @@ return new class extends Migration
 
     public function down(): void
     {
+        foreach (['archived_webhook_payloads', 'archived_webhook_logs'] as $table) {
+            if (Schema::hasTable($table) && DB::table($table)->exists()) {
+                throw new RuntimeException('Rollback refused because retained webhook history still exists.');
+            }
+        }
+
         if (Schema::hasTable('webhook_outbox')) {
+            if (DB::table('webhook_outbox')->whereNull('payload')->exists()) {
+                throw new RuntimeException('Rollback refused because webhook payloads still require restoration.');
+            }
+
             Schema::table('webhook_outbox', function (Blueprint $table) {
                 $table->json('payload')->nullable(false)->change();
             });

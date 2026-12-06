@@ -378,6 +378,34 @@ return [
         same(1, $retention->rollbackPayloads());
         same($payload, $event->refresh()->payload);
     }),
+    'RET-01' => inTransaction(function (OrderService $service): void {
+        [$blocked] = sandboxEvent($service, merchant('phase34-unresolved-outbox'));
+        [$eligible, $event] = sandboxEvent($service, merchant('phase34-eligible-archive'));
+        $past = now()->subDays(90);
+        $event->forceFill(['status' => 'delivered', 'delivered_at' => $past])->save();
+        $blocked->forceFill(['paid_at' => $past])->save();
+        $eligible->forceFill(['paid_at' => $past])->save();
+        $ids = [];
+        foreach ([$blocked, $eligible] as $order) {
+            $ids[] = DB::table('webhook_logs')->insertGetId([
+                'order_id' => $order->id,
+                'event' => 'order.paid',
+                'url' => 'https://example.invalid/webhook',
+                'payload' => '{}',
+                'created_at' => $past,
+                'updated_at' => $past,
+            ]);
+        }
+
+        same(1, app(WebhookRetentionService::class)->pruneEligibleLogs(1));
+        same(true, DB::table('webhook_logs')->where('id', $ids[0])->exists());
+        same(false, DB::table('webhook_logs')->where('id', $ids[1])->exists());
+        same(true, DB::table('archived_webhook_logs')->where('id', $ids[1])->exists());
+
+        $migration = require database_path('migrations/2026_11_20_000001_create_archived_webhook_records.php');
+        raises(RuntimeException::class, fn () => $migration->down());
+        same(true, DB::table('archived_webhook_logs')->where('id', $ids[1])->exists());
+    }),
     'OPS-01' => inTransaction(function (): void {
         $base = storage_path('app/private/phase11-'.bin2hex(random_bytes(6)));
         if (!mkdir($base, 0700)) {
