@@ -468,6 +468,23 @@ return [
         same(403, raises(HttpException::class,
             fn () => $controller->toggleMerchant($request, $operator))->getStatusCode());
     }),
+    'ADMIN-02' => inTransaction(function (OrderService $service): void {
+        $owner = merchant('phase3-denial-owner');
+        account($owner);
+        $order = $service->create($owner, ['amount' => '15.25']);
+        $operator = merchant('phase3-denial-admin');
+        $operator->forceFill(['role' => 'admin'])->save();
+
+        $request = Request::create('/admin', 'POST');
+        $request->setUserResolver(fn () => $operator);
+        $error = raises(HttpException::class,
+            fn () => app(AdminController::class)->manualPaymentOverride($request, $order));
+        same(403, $error->getStatusCode());
+        same('Administrative payment override is unavailable.', $error->getMessage());
+        same(Order::PENDING, $order->fresh()->status);
+        same(false, WebhookOutbox::where('order_id', $order->id)->exists());
+        same(false, AdminAuditLog::where('subject_type', 'order')->where('subject_id', $order->id)->exists());
+    }),
     'OPS-03' => inTransaction(function (): void {
         $oldKey = random_bytes(32);
         $currentKey = random_bytes(32);
