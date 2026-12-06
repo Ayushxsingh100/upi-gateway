@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\OrderService;
 use App\Services\WebhookHistoryService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class AdminController extends Controller
@@ -50,21 +51,25 @@ class AdminController extends Controller
 
     public function toggleMerchant(Request $request, User $user)
     {
-        abort_if($user->isAdmin(), 403);
+        $merchant = DB::transaction(function () use ($request, $user): User {
+            $merchant = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            abort_if($merchant->isAdmin(), 403);
 
-        $user->update(['is_active' => ! $user->is_active]);
+            $merchant->update(['is_active' => ! $merchant->is_active]);
 
-        // Audit log
-        AdminAuditLog::create([
-            'admin_id' => $request->user()->id,
-            'action' => $user->is_active ? 'merchant_enabled' : 'merchant_disabled',
-            'subject_type' => 'user',
-            'subject_id' => $user->id,
-            'meta' => ['email' => $user->email],
-            'ip' => $request->ip(),
-        ]);
+            AdminAuditLog::create([
+                'admin_id' => $request->user()->id,
+                'action' => $merchant->is_active ? 'merchant_enabled' : 'merchant_disabled',
+                'subject_type' => 'user',
+                'subject_id' => $merchant->id,
+                'meta' => ['email' => $merchant->email],
+                'ip' => $request->ip(),
+            ]);
 
-        return back()->with('status', "{$user->displayName()} ".($user->is_active ? 'enabled.' : 'disabled.'));
+            return $merchant;
+        });
+
+        return back()->with('status', "{$merchant->displayName()} ".($merchant->is_active ? 'enabled.' : 'disabled.'));
     }
 
     public function orders(Request $request)

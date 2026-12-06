@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 use App\Http\Controllers\CheckoutController;
 use App\Http\Controllers\Api\AccountApiController;
+use App\Http\Controllers\Admin\AdminController;
 use App\Http\Controllers\Api\OrderApiController;
 use App\Http\Controllers\OrderController;
 use App\Http\Middleware\AuthenticateApiKey;
 use App\Http\Middleware\EnsureAdmin;
 use App\Http\Middleware\RedirectIfInstalled;
 use App\Jobs\SendWebhook;
+use App\Models\AdminAuditLog;
 use App\Models\Order;
 use App\Models\PaymentAccount;
 use App\Models\User;
@@ -409,6 +411,33 @@ return [
         $request->setUserResolver(fn () => $owner);
         same(403, raises(HttpException::class,
             fn () => app(EnsureAdmin::class)->handle($request, fn () => response('unexpected')))->getStatusCode());
+    }),
+    'ADMIN-01' => inTransaction(function (): void {
+        $operator = merchant('phase22-operator');
+        $operator->forceFill(['role' => 'admin'])->save();
+        $target = merchant('phase22-target');
+        $request = Request::create('/admin', 'POST');
+        $request->setUserResolver(fn () => $operator);
+        $controller = app(AdminController::class);
+
+        AdminAuditLog::creating(static function (AdminAuditLog $log) use ($target): void {
+            if ((int) $log->subject_id === (int) $target->id && $log->action === 'merchant_enabled') {
+                throw new RuntimeException('Synthetic audit insert failure');
+            }
+        });
+
+        $controller->toggleMerchant($request, $target);
+        same(false, $target->fresh()->is_active);
+        $audit = AdminAuditLog::where('subject_type', 'user')->where('subject_id', $target->id);
+        same('merchant_disabled', $audit->sole()->action);
+        same((int) $operator->id, $audit->sole()->actor_admin_id);
+
+        $failure = raises(RuntimeException::class, fn () => $controller->toggleMerchant($request, $target));
+        same('Synthetic audit insert failure', $failure->getMessage());
+        same(false, $target->fresh()->is_active);
+        same(1, $audit->count());
+        same(403, raises(HttpException::class,
+            fn () => $controller->toggleMerchant($request, $operator))->getStatusCode());
     }),
     'OPS-03' => inTransaction(function (): void {
         $oldKey = random_bytes(32);
