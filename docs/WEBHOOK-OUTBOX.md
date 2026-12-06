@@ -60,7 +60,7 @@ New webhook JSON retains `event` and `data` and adds:
 }
 ```
 
-The UUID is also sent in `X-Event-Id`. This is an abbreviated example; `data` contains the existing API order fields. `X-Signature` remains HMAC-SHA256 of the **exact raw JSON request body**, using the merchant secret for the event's recorded Live/Sandbox environment. Verify the signature before trusting the event ID, order state, or sequence. Secrets stay in the existing merchant configuration and are never copied into the outbox. Destination URLs and signing secrets are resolved from the current merchant configuration for that recorded environment.
+The UUID is also sent in `X-Event-Id`. This is an abbreviated example; `data` contains the existing API order fields. `X-Signature` remains `t=<timestamp>,v1=<digest>` with an HMAC-SHA256 digest over the timestamp, a period, and the **exact raw JSON request body**, using the merchant secret for the event's recorded Live/Sandbox environment. Verify the signature before trusting the event ID, order state, or sequence. Secrets stay in the existing merchant configuration and are never copied into the outbox. Destination URLs and signing secrets are resolved from the current merchant configuration for that recorded environment.
 
 Event identities, payloads, order associations, environment and occurrence timestamps cannot be edited through the outbox model. Database administrators remain trusted: direct SQL can bypass model safeguards. Payload snapshots include customer fields already present in the API, so protect database access and backups accordingly.
 
@@ -72,7 +72,7 @@ The migration adds `webhook_outbox`, a zero-initialized internal `orders.webhook
 
 Before upgrading, stop payment writes and drain existing webhook jobs with the old code, then migrate and start the new scheduler/worker. Old serialized jobs have no historic payload snapshot. They cannot be reconstructed reliably from a later order state; if any remain, the new worker fails them for operator review rather than inventing history. Existing paid orders and previously lost notifications are not automatically backfilled.
 
-Do not roll back the outbox schema on a running payment system. Its `down()` **refuses rollback while any retained events exist**, including delivered history. Stop writers/workers, back up/export and reconcile events under an approved archival/recovery policy before retrying. Only an empty outbox can be dropped along with the internal order counter and event-ID log column. There is no automatic retention or pruning command.
+Do not roll back the outbox schema on a running payment system. Its `down()` **refuses rollback while any retained events exist**, including delivered history. Stop writers/workers, back up/export and reconcile events under an approved archival/recovery policy before retrying. Only an empty outbox can be dropped along with the internal order counter and event-ID log column. Scheduled retention archives eligible history. Stop the scheduler and queue workers before an archive rollback. The archive migration refuses rollback while retained logs or payloads exist, or while outbox payloads still need restoration.
 
 ### Interrupted MySQL DDL
 

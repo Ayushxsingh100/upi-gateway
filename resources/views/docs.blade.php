@@ -387,89 +387,11 @@ Content-Type: application/json"])
                 <div class="mt-3 text-sm text-slate-600 space-y-1">
                     <p><strong>1. Five-minute timestamp tolerance:</strong> Reject any webhook where <code class="kbd">|current_time - timestamp| &gt; 300</code> to prevent replay attacks.</p>
                     <p><strong>2. Transactional event deduplication:</strong> Check that the signed <code class="kbd">event_id</code> (also passed in <code class="kbd">X-Event-Id</code>) has not been processed previously before fulfilling orders.</p>
-                    <p><strong>3. Secret fallback &amp; merchant migration deadline:</strong> If you have not yet generated a dedicated webhook secret, your API secret is used as a fallback (always signed with timestamp replay defense). Legacy body-only signatures (<code class="kbd">X-Signature-Legacy</code>) are now completely retired and are neither sent nor accepted. March 31, 2027 is the merchant migration deadline for all endpoints to verify timestamped <code class="kbd">X-Signature</code>.</p>
+                    <p>Use the signing secret configured for the correct environment. Refuse delivery if the expected secret is missing or blank. Verify the timestamp and signature against the exact received bytes before parsing the JSON.</p>
                 </div>
 
-                @php
-                $phpVerifyCode = implode("\n", [
-                    '<?php',
-                    '$body      = file_get_contents("php://input");',
-                    '$secret    = getenv("PAYMENT_WEBHOOK_SECRET");',
-                    '$header    = $_SERVER["HTTP_X_SIGNATURE"] ?? "";',
-                    '',
-                    '// Parse t=timestamp,v1=signature',
-                    '$params = [];',
-                    'foreach (explode(",", $header) as $pair) {',
-                    '    $p = explode("=", trim($pair), 2);',
-                    '    if (count($p) === 2) { $params[trim($p[0])] = trim($p[1]); }',
-                    '}',
-                    '',
-                    '$timestamp = isset($params["t"]) ? (int) $params["t"] : 0;',
-                    '$signature = $params["v1"] ?? "";',
-                    '',
-                    '// 1. Replay defense: 5-minute tolerance (300 seconds)',
-                    'if (abs(time() - $timestamp) > 300) {',
-                    '    http_response_code(401);',
-                    '    exit("Webhook timestamp expired or invalid");',
-                    '}',
-                    '',
-                    '// 2. Verify signature: HMAC-SHA256 of timestamp + "." + body',
-                    '$expected = hash_hmac("sha256", "{$timestamp}.{$body}", $secret);',
-                    'if (!hash_equals($expected, $signature)) {',
-                    '    http_response_code(401);',
-                    '    exit("Invalid signature");',
-                    '}',
-                    '',
-                    '// 3. Deduplicate event transactionally and process',
-                    '$event = json_decode($body, true);',
-                    '// Check your database: if event_id already processed, return 200 OK without double-fulfilling.',
-                    'if ($event["event"] === "order.paid") {',
-                    '    // Fulfil $event["data"]["client_order_id"] idempotently',
-                    '}',
-                    'http_response_code(200);',
-                ]);
-                @endphp
-                @include('docs._code', ['title' => 'PHP', 'lang' => 'php', 'code' => $phpVerifyCode])
-
-                @php
-                $nodeCode = implode("\n", [
-                    'const crypto = require("crypto");',
-                    '',
-                    'app.post("/webhook", express.raw({ type: "application/json" }), (req, res) => {',
-                    '  const header = req.get("X-Signature") || "";',
-                    '  const secret = process.env.PAYMENT_WEBHOOK_SECRET;',
-                    '',
-                    '  // Parse t=timestamp,v1=signature',
-                    '  const params = Object.fromEntries(header.split(",").map(p => p.split("=")));',
-                    '  const timestamp = parseInt(params.t, 10);',
-                    '  const signature = params.v1 || "";',
-                    '',
-                    '  // 1. Replay defense: 5-minute tolerance (300 seconds)',
-                    '  const now = Math.floor(Date.now() / 1000);',
-                    '  if (isNaN(timestamp) || Math.abs(now - timestamp) > 300) {',
-                    '    return res.status(401).send("Webhook timestamp expired or invalid");',
-                    '  }',
-                    '',
-                    '  // 2. Verify signature',
-                    '  const expected = crypto',
-                    '    .createHmac("sha256", secret)',
-                    '    .update(`${timestamp}.${req.body}`)',
-                    '    .digest("hex");',
-                    '',
-                    '  if (signature.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) {',
-                    '    return res.status(401).send("Invalid signature");',
-                    '  }',
-                    '',
-                    '  // 3. Deduplicate event_id and process',
-                    '  const event = JSON.parse(req.body);',
-                    '  if (event.event === "order.paid") {',
-                    '    // Fulfil event.data.client_order_id (idempotently)',
-                    '  }',
-                    '  res.sendStatus(200);',
-                    '});',
-                ]);
-                @endphp
-                @include('docs._code', ['title' => 'Node.js', 'lang' => 'javascript', 'code' => $nodeCode])
+                <p class="mt-3 text-slate-600">After verification, validate the event structure and match the order, merchant, environment and amount against your records. If you use the event ID header, compare it with the signed body. Persist receipt of the signed event ID and your order update together, or commit an idempotent work item in the same transaction.</p>
+                <p class="mt-3 text-slate-600">Send a success response only after that durable commit, or when the same verified event was already committed. Return an error when verification or storage fails so a transient processing failure can be retried. Use the event sequence and your local order state to handle out-of-order delivery.</p>
             </section>
 
             {{-- Errors --}}
