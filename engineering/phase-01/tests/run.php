@@ -57,6 +57,7 @@ if (in_array('--mysql', $argv, true)) {
     $groups[] = __DIR__.'/database.php';
     if (in_array('--phase11', $argv, true)) {
         $groups[] = __DIR__.'/../../phase-01.1/tests/database.php';
+        array_push($groups, ...glob(__DIR__.'/../../phase-01.1/tests/protected-*.php'));
     }
 }
 
