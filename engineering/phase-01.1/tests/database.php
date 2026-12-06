@@ -93,6 +93,29 @@ function sandboxEvent(OrderService $service, User $owner): array
 }
 
 return [
+    'AMOUNT-01' => inTransaction(function (): void {
+        $owner = merchant('phase3-precision');
+        account($owner);
+        $create = static function (string $amount) use ($owner) {
+            $request = Request::create('/orders', 'POST', ['amount' => $amount]);
+            $request->setUserResolver(fn () => $owner);
+            return app(OrderController::class)->store($request);
+        };
+
+        foreach (['1.00', '1.01', '100000.00'] as $amount) {
+            $create($amount);
+            $order = $owner->orders()->orderByDesc('id')->firstOrFail();
+            same($amount, (string) $order->amount);
+            parse_str(parse_url($order->upiIntentUrl(), PHP_URL_QUERY), $query);
+            same($amount, $query['am']);
+            same(200, app(CheckoutController::class)->qr($order)->getStatusCode());
+        }
+        foreach (['0.99', '1.001', '100000.01', '1e1', 'invalid'] as $amount) {
+            $error = raises(ValidationException::class, fn () => $create($amount));
+            same(true, array_key_exists('amount', $error->errors()));
+        }
+        same(3, $owner->orders()->count());
+    }),
     'MU-03' => inTransaction(function (OrderService $service): void {
         $owner = merchant('phase11-review');
         account($owner);

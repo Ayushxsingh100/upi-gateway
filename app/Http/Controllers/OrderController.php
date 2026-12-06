@@ -50,7 +50,7 @@ class OrderController extends Controller
     public function store(Request $request)
     {
         $data = $request->validate([
-            'amount' => ['required', 'numeric', 'min:1', 'max:100000'],
+            'amount' => ['required', 'numeric', 'min:1', 'max:100000', 'decimal:0,2'],
             'payment_account_id' => ['nullable', 'integer'],
             'customer_name' => ['nullable', 'string', 'max:100'],
             'customer_mobile' => ['nullable', 'string', 'max:20'],
