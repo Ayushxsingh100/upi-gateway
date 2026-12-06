@@ -581,7 +581,9 @@ The preferred approach is to understand its trust model and strengthen surroundi
 
 ## 22. Release and production safeguards
 
-Keep public release and live payment deployment on hold until applicable release blockers have been resolved and verified.
+Public source development is authorized at `https://github.com/Ayushxsingh100/upi-gateway`. Review proposed public files and reachable history for sensitive disclosures before pushing. Keep private audit artifacts, provider evidence, credentials, customer or merchant data, and detailed exploitation instructions for unresolved vulnerabilities out of public Git history.
+
+Keep production releases and live payment processing on hold until applicable release blockers have been resolved and verified. Public availability does not establish production readiness. Do not enable automatic production deployments.
 
 Do not:
 
