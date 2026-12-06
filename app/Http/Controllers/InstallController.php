@@ -185,10 +185,12 @@ class InstallController extends Controller
                 ->withInput($oldInput);
         }
 
+        // The saved environment can change the session cookie or encryption key.
+        // Require current operator proof under the saved configuration.
+        $request->session()->forget(InstallationManager::OPERATOR_GRANT);
         $request->session()->regenerate(true);
-        $request->session()->put('installer.database_configured', true);
 
-        return redirect()->route('install.migrate');
+        return redirect()->route('install.database');
     }
 
     public function migrate(Request $request)

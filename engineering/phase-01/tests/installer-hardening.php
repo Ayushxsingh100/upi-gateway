@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 use App\Http\Controllers\InstallController;
 use App\Http\Controllers\PaymentAccountController;
+use App\Http\Middleware\RedirectIfInstalled;
 use App\Models\User;
 use App\Support\InstallationManager;
+use Dotenv\Dotenv;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Http\Request;
+use Illuminate\Session\FileSessionHandler;
+use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\ViewErrorBag;
@@ -58,13 +63,15 @@ function code21(string $dir): string
     return explode(':', file_get_contents($dir.'/code'))[0];
 }
 
-function request21(array $input = [], string $path = '/install/database'): Request
+function request21(array $input = [], string $path = '/install/database', ?Store $session = null): Request
 {
     $request = Request::create($path, 'POST', $input, server: [
         'HTTP_REFERER' => 'http://localhost/install/database', 'REMOTE_ADDR' => '127.0.0.1',
     ]);
-    $session = app('session.store');
-    $session->start();
+    $session ??= app('session.store');
+    if (!$session->isStarted()) {
+        $session->start();
+    }
     $request->setLaravelSession($session);
     app()->instance('request', $request);
     app('view')->share('errors', new ViewErrorBag);
@@ -265,3 +272,78 @@ try {
 check21(! file_exists($path.'/lock'), 'State was written inside the public tree');
 rmdir($path);
 echo "PASS 21-11 web-served directories are rejected for private setup state\n";
+
+$dir = setup21();
+$installer->ensureSetupState();
+$cookieName = config('session.cookie');
+$files = new FileSessionHandler(new Filesystem, $dir, 120);
+$save = request21([
+    'db_connection' => 'mysql', 'db_host' => '127.0.0.1', 'db_port' => $connection['port'],
+    'db_database' => $connection['database'], 'db_username' => $connection['username'],
+    'db_password' => $connection['password'], 'app_url' => 'https://gateway.example.test/review',
+    'app_name' => 'Installer handoff fixture',
+]);
+$save->setLaravelSession(new Store($cookieName, $files));
+$save->session()->start();
+$controller->authorizeSetup(request21(['setup_token' => code21($dir)], session: $save->session()));
+$oldId = $save->session()->getId();
+$save->session()->save();
+$response = $controller->databaseSave($save);
+$save->session()->save();
+$settings = Dotenv::parse(file_get_contents($dir.'/.env'));
+check21($settings['SESSION_COOKIE'] !== $cookieName && $settings['SESSION_PATH'] === '/review/'
+    && $settings['SESSION_SECURE_COOKIE'] === 'true', 'The fixture did not change cookie identity and scope');
+check21($response->getTargetUrl() === route('install.database'), 'Database save did not redirect to authorization');
+check21($oldId !== $save->session()->getId() && $files->read($oldId) === ''
+    && !$installer->isRequestAuthorized($save), 'The save request retained its original authorization');
+check21($settings['DB_DATABASE'] === $connection['database'] && $settings['DB_PASSWORD'] === $connection['password']
+    && $installer->verifySavedDatabaseConfiguration(), 'Database save did not retain usable configuration');
+echo "PASS 21-12 database save changes cookie identity and returns to authorization with private settings intact\n";
+
+$next = request21();
+$next->setLaravelSession(new Store($settings['SESSION_COOKIE'], $files));
+$next->session()->start();
+$page = $controller->database($next)->render();
+check21(str_contains($page, 'name="setup_token"') && str_contains($page, 'continue to migrations')
+    && !str_contains($page, 'name="db_password"') && !str_contains($page, code21($dir))
+    && !str_contains($page, $connection['password']), 'Recovery page did not safely guide reauthorization');
+foreach (['migrate', 'migrateRun'] as $action) {
+    try {
+        $controller->{$action}($next);
+        check21(false, 'Migration accepted a fresh session without proof');
+    } catch (HttpExceptionInterface $e) {
+        check21($e->getStatusCode() === 403, 'Unauthorized migration did not fail closed');
+    }
+}
+echo "PASS 21-13 a new cookie context sees recovery instructions and cannot open or run migrations\n";
+
+$proof = code21($dir);
+$reauthorize = request21(['setup_token' => $proof], session: $next->session());
+$nextId = $next->session()->getId();
+$response = $controller->authorizeSetup($reauthorize);
+check21($response->getTargetUrl() === route('install.migrate')
+    && $nextId !== $next->session()->getId() && code21($dir) !== $proof, 'Fresh proof did not continue under a regenerated session');
+check21($controller->migrate($next)->name() === 'install.migrate'
+    && $controller->migrateRun($next)->getData()->success, 'Authorized operator could not continue to migrations');
+check21(Dotenv::parse(file_get_contents($dir.'/.env')) === $settings, 'Reauthorization changed the saved database settings');
+echo "PASS 21-14 fresh proof rotates the code and resumes migrations with the saved database\n";
+
+$current = code21($dir);
+file_put_contents($dir.'/code', $current.':'.(time() - 5).':2');
+try {
+    $controller->migrateRun($next);
+    check21(false, 'Migration accepted an expired post-save grant');
+} catch (HttpExceptionInterface $e) {
+    check21($e->getStatusCode() === 403, 'Expired post-save grant did not fail closed');
+}
+$controller->authorizeSetup(request21(['setup_token' => $current], session: $next->session()));
+check21(!$installer->isRequestAuthorized($next), 'Expired code authorized a migration session');
+$controller->database($next);
+$controller->authorizeSetup(request21(['setup_token' => code21($dir)], session: $next->session()));
+$installer->withAuthorizedSetup($next, fn () => $installer->markInstalled());
+$response = app(RedirectIfInstalled::class)->handle($next, static function (): never {
+    throw new RuntimeException('Completed installation let a setup request through');
+});
+check21($response->getTargetUrl() === route('home') && !$installer->isRequestAuthorized($next)
+    && !is_file($dir.'/code'), 'Completed installation did not close the reauthorized workflow');
+echo "PASS 21-15 expired authorization is refused and completed installation locks the resumed workflow\n";
