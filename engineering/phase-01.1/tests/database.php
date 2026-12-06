@@ -96,7 +96,7 @@ function sandboxEvent(OrderService $service, User $owner): array
 return [
     'AMOUNT-01' => inTransaction(function (): void {
         $owner = merchant('phase3-precision');
-        account($owner);
+        account($owner, ['daily_limit' => null]);
         $create = static function (string $amount) use ($owner) {
             $request = Request::create('/orders', 'POST', ['amount' => $amount]);
             $request->setUserResolver(fn () => $owner);
