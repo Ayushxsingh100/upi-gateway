@@ -304,6 +304,7 @@ Content-Type: application/json"])
             {{-- Rotation --}}
             <section id="rotation" class="section-anchor">
                 <h2 class="text-2xl font-bold tracking-tight text-slate-900">Rotation &amp; daily limits</h2>
+                <p class="mt-3 text-slate-600">Daily limits are allocation budgets for new orders. A verified payment, including a late payment, can be recorded after an account's allocation budget is exhausted.</p>
                 <p class="mt-3 text-slate-600">When you omit <code class="kbd">payment_account_id</code>, the gateway automatically picks an account based on your rotation mode:</p>
                 <div class="mt-4 space-y-3">
                     <div class="flex gap-3 rounded-xl border border-slate-200 p-4">
