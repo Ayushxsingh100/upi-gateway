@@ -99,6 +99,9 @@ return [
         : 1000,
 
     // Per-IP request limit per minute across all API keys.
+    'order_write_limit_enabled' => (bool) env('ORDER_WRITE_RATE_LIMIT_ENABLED', false),
+    'order_write_limit_attempts' => max(1, (int) env('ORDER_WRITE_RATE_LIMIT_MAX_ATTEMPTS', 60)),
+
     'api_ip_rate_limit' => (int) env('GATEWAY_API_IP_RATE_LIMIT', 600),
 
     // Per-IP failed authentication attempts per minute before brute-force throttle (429).
