@@ -34,7 +34,10 @@ jobs:
           git diff --exit-code 9b882fdef45f7400f49630abf89dd3b03325e41e HEAD -- \
             app/Services/Verifiers app/Support/PaytmChecksum.php \
             app/Http/Controllers/CheckoutController.php app/Http/Controllers/SandboxCheckoutController.php app/Services/OrderService.php \
-            app/Models/Order.php composer.lock package-lock.json
+            app/Models/Order.php app/Http/Controllers/Api app/Http/Middleware \
+            app/Jobs/SendWebhook.php app/Services/WebhookOutboxDispatcher.php \
+            routes resources/views/pay resources/views/sandbox-pay.blade.php
+          sha256sum --check engineering/ci/dependency-baseline.sha256
           if git ls-files | grep -Ei '(^|/)(\.env($|\.(local|production|testing)$)|\.local-snapshot|[^/]*\.(zip|bundle|pem|key|sql)$)'; then
             exit 1
           fi
@@ -129,4 +132,5 @@ jobs:
           for scenario in idempotency webhook rotation write-limit; do
             offline "$source/engineering/phase-01.1/concurrency/$scenario.php" "$lab"
           done
+          offline "$source/engineering/phase-01.1/tests/dependency-bounded.php" "$lab"
           node --test "$source/engineering/phase-01/tests/fixtures.test.mjs" "$source/engineering/phase-01.1/tests/dependency.test.mjs"
