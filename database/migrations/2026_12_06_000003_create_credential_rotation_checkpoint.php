@@ -9,17 +9,25 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('credential_rotation_checkpoint', function (Blueprint $table) {
-            $table->unsignedTinyInteger('id')->primary();
-            $table->char('key_state', 64);
-            $table->unsignedTinyInteger('table_offset');
-            $table->unsignedBigInteger('last_id');
-        });
+        $table = 'credential_rotation_checkpoint';
+        if (! Schema::hasTable($table)) {
+            Schema::create($table, function (Blueprint $table) {
+                $table->unsignedTinyInteger('id')->primary();
+                $table->char('key_state', 64);
+                $table->unsignedTinyInteger('table_offset');
+                $table->unsignedBigInteger('last_id');
+            });
+        }
+
+        if (! Schema::hasColumns($table, ['id', 'key_state', 'table_offset', 'last_id'])
+            || ! Schema::hasIndex($table, ['id'], 'primary')) {
+            throw new RuntimeException('The existing credential checkpoint table does not match the approved schema.');
+        }
     }
 
     public function down(): void
     {
-        if (DB::table('credential_rotation_checkpoint')->exists()) {
+        if (Schema::hasTable('credential_rotation_checkpoint') && DB::table('credential_rotation_checkpoint')->exists()) {
             throw new RuntimeException('Rollback would discard credential rotation recovery metadata. Retain the checkpoint table.');
         }
 
