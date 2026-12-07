@@ -2,12 +2,20 @@ name: UPI Gateway verification
 on:
   workflow_dispatch:
   pull_request:
+    branches: [develop, main]
 permissions:
   contents: read
 
 jobs:
   integrity:
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/phase-06-development-integration' || github.event_name == 'workflow_dispatch' && github.ref_name == 'release/phase-06-development-integration' }}
+    if: >-
+      ${{ (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           ((github.base_ref == 'develop' && github.head_ref == 'release/phase-06-development-integration') ||
+            (github.base_ref == 'main' && github.head_ref == 'develop'))) ||
+          (github.event_name == 'workflow_dispatch' &&
+           (github.ref_name == 'release/phase-06-development-integration' ||
+            github.ref_name == 'develop' || github.ref_name == 'main') && github.ref_type == 'branch') }}
     timeout-minutes: 20
     runs-on: windows-latest
     defaults:
@@ -18,7 +26,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # Promotion verifies GitHub's test merge, including the current main base.
+          ref: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main' && github.sha) || github.event.pull_request.head.sha || github.sha }}
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.4'
@@ -110,7 +119,14 @@ jobs:
           test "$composer_status" = 0 && test "$npm_status" = 0
 
   database:
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/phase-06-development-integration' || github.event_name == 'workflow_dispatch' && github.ref_name == 'release/phase-06-development-integration' }}
+    if: >-
+      ${{ (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           ((github.base_ref == 'develop' && github.head_ref == 'release/phase-06-development-integration') ||
+            (github.base_ref == 'main' && github.head_ref == 'develop'))) ||
+          (github.event_name == 'workflow_dispatch' &&
+           (github.ref_name == 'release/phase-06-development-integration' ||
+            github.ref_name == 'develop' || github.ref_name == 'main') && github.ref_type == 'branch') }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
@@ -149,7 +165,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # Promotion verifies GitHub's test merge, including the current main base.
+          ref: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main' && github.sha) || github.event.pull_request.head.sha || github.sha }}
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.4'
