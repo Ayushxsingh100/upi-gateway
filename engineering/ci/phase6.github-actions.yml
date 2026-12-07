@@ -24,7 +24,7 @@ jobs:
       - name: Validate lock and syntax
         run: |
           composer validate --strict --no-check-publish
-          git ls-files -z '*.php' | xargs -0 -r -n1 php -l
+          git ls-files -z '*.php' ':(exclude)*.blade.php' | xargs -0 -r -n1 php -l
           npm ci --ignore-scripts
           npm run build
           node --test engineering/phase-01/tests/fixtures.test.mjs
@@ -118,6 +118,8 @@ jobs:
           offline() {
             php -d allow_url_fopen=0 -d disable_functions=curl_exec,curl_multi_exec,fsockopen,pfsockopen,stream_socket_client,socket_create,socket_connect,gethostbyname,gethostbynamel,dns_get_record,exec,shell_exec,system,passthru,popen,mail "$@"
           }
+          offline artisan view:cache
+          find storage/framework/views -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l
           offline artisan migrate --force --no-interaction
           offline artisan migrate:rollback --step=3 --force --no-interaction
           offline artisan migrate --force --no-interaction
