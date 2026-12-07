@@ -9,7 +9,10 @@ jobs:
   integrity:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/phase-06-development-integration' || github.event_name == 'workflow_dispatch' && github.ref_name == 'release/phase-06-development-integration' }}
     timeout-minutes: 20
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -23,7 +26,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
-      - name: Verify locked dependencies and canonical frontend build
+      - name: Verify PHP syntax and Composer manifest
         run: |
           set -euo pipefail
           echo "Candidate $(git rev-parse HEAD)"
@@ -32,14 +35,47 @@ jobs:
           node --version
           composer validate --strict --no-check-publish
           git ls-files -z '*.php' ':(exclude)*.blade.php' | xargs -0 -r -n1 php -l
-          temporary="$(mktemp -d)"
-          git archive HEAD | tar -xf - -C "$temporary"
-          cd "$temporary"
-          sha256sum public/build/manifest.json public/build/assets/app-Chv9pBhf.css public/build/assets/app-DYfP0L8V.js > "$RUNNER_TEMP/expected-assets.sha256"
-          composer install --no-interaction --prefer-dist --no-plugins --no-scripts
-          npm ci --ignore-scripts
-          npm run build
-          sha256sum --check "$RUNNER_TEMP/expected-assets.sha256"
+      - name: Verify canonical frontend build on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'canonical-source.tar'
+          $boundary = Join-Path $env:RUNNER_TEMP 'canonical-export'
+          $build = Join-Path $boundary '.local-snapshot/canonical-build'
+          New-Item -ItemType Directory -Path $build -Force | Out-Null
+          # Reproduce the approved build's Git discovery context in an empty parent.
+          Set-Content -Encoding ascii -LiteralPath (Join-Path $boundary '.gitignore') -Value '/.local-snapshot/'
+          git init --quiet $boundary
+          if ($LASTEXITCODE) { throw 'Could not initialize the canonical build boundary.' }
+          git archive --format=tar -o $archive HEAD
+          if ($LASTEXITCODE) { throw 'Could not export the canonical build tree.' }
+          tar.exe -xf $archive -C $build
+          if ($LASTEXITCODE) { throw 'Could not extract the canonical build tree.' }
+          Push-Location $build
+          try {
+            $assets = @(
+              'public/build/manifest.json',
+              'public/build/assets/app-Chv9pBhf.css',
+              'public/build/assets/app-DYfP0L8V.js'
+            )
+            $expected = @{}
+            foreach ($asset in $assets) {
+              $expected[$asset] = (Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash
+            }
+            composer install --no-interaction --prefer-dist --no-plugins --no-scripts
+            if ($LASTEXITCODE) { throw 'Locked Composer installation failed.' }
+            npm ci --ignore-scripts
+            if ($LASTEXITCODE) { throw 'Locked npm installation failed.' }
+            npm run build
+            if ($LASTEXITCODE) { throw 'Canonical Vite build failed.' }
+            foreach ($asset in $assets) {
+              $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash
+              if ($expected[$asset] -ne $actual) { throw "Generated asset differs from the committed bytes: $asset" }
+              Write-Output "Verified $actual $asset"
+            }
+          } finally {
+            Pop-Location
+          }
       - name: Compare protected integration sources and reject private files
         run: |
           set -euo pipefail
