@@ -1,0 +1,140 @@
+name: UPI Gateway verification
+on:
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  integrity:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/phase-06-development-integration' || github.event_name == 'workflow_dispatch' && github.ref_name == 'release/phase-06-development-integration' }}
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Verify locked dependencies and canonical frontend build
+        run: |
+          set -euo pipefail
+          echo "Candidate $(git rev-parse HEAD)"
+          uname -sr
+          php --version | head -1
+          node --version
+          composer validate --strict --no-check-publish
+          git ls-files -z '*.php' ':(exclude)*.blade.php' | xargs -0 -r -n1 php -l
+          temporary="$(mktemp -d)"
+          git archive HEAD | tar -xf - -C "$temporary"
+          cd "$temporary"
+          sha256sum public/build/manifest.json public/build/assets/app-Chv9pBhf.css public/build/assets/app-DYfP0L8V.js > "$RUNNER_TEMP/expected-assets.sha256"
+          composer install --no-interaction --prefer-dist --no-plugins --no-scripts
+          npm ci --ignore-scripts
+          npm run build
+          sha256sum --check "$RUNNER_TEMP/expected-assets.sha256"
+      - name: Compare protected integration sources and reject private files
+        run: |
+          set -euo pipefail
+          git diff --exit-code 9b882fdef45f7400f49630abf89dd3b03325e41e HEAD -- \
+            app/Services/Verifiers app/Support/PaytmChecksum.php \
+            app/Http/Controllers/CheckoutController.php app/Http/Controllers/SandboxCheckoutController.php app/Services/OrderService.php \
+            app/Models/Order.php app/Http/Controllers/Api app/Http/Middleware \
+            app/Jobs/SendWebhook.php app/Services/WebhookOutboxDispatcher.php \
+            routes resources/views/pay resources/views/sandbox-pay.blade.php
+          sha256sum --check engineering/ci/dependency-baseline.sha256
+          if git ls-files | grep -Ei '(^|/)(\.env($|\.(local|production|testing)$)|\.local-snapshot|[^/]*\.(zip|bundle|pem|key|sql)$)'; then
+            exit 1
+          fi
+          if git grep -IlE -e '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' -- . ':!engineering/ci/phase6.github-actions.yml' ':!.github/workflows/upi-gateway-verification.yml'; then
+            exit 1
+          fi
+      - name: Locked dependency advisories
+        run: |
+          set -euo pipefail
+          composer_status=0
+          npm_status=0
+          composer --no-plugins audit --locked || composer_status=$?
+          npm audit --package-lock-only --ignore-scripts || npm_status=$?
+          test "$composer_status" = 0 && test "$npm_status" = 0
+
+  database:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/phase-06-development-integration' || github.event_name == 'workflow_dispatch' && github.ref_name == 'release/phase-06-development-integration' }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [mysql:8.4, mariadb:11.8]
+    services:
+      db:
+        image: '${{ matrix.image }}'
+        env:
+          MYSQL_ROOT_PASSWORD: ci-disposable-root
+          MYSQL_DATABASE: phase01_c0dec0dec0de
+          MYSQL_USER: gateway_test
+          MYSQL_PASSWORD: ci-disposable-db
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping || mariadb-admin ping"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      APP_ENV: testing
+      APP_DEBUG: 'false'
+      APP_URL: http://127.0.0.1
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_DATABASE: phase01_c0dec0dec0de
+      DB_USERNAME: gateway_test
+      DB_PASSWORD: ci-disposable-db
+      QUEUE_CONNECTION: database
+      CACHE_STORE: array
+      SESSION_DRIVER: array
+      FILESYSTEM_DISK: local
+      MAIL_MAILER: array
+      PHASE3_DISPOSABLE_DB_CONFIRM: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.4'
+          extensions: bcmath,curl,dom,fileinfo,mbstring,pdo_mysql,posix,sodium,zip
+          tools: composer:v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Provision isolated lab
+        run: |
+          set -euo pipefail
+          test ! -e .env
+          lab="$PWD/.local-snapshot/phase-01/worktree"
+          mkdir -p "$lab"
+          git archive HEAD | tar -xf - -C "$lab"
+          cd "$lab"
+          mkdir -p storage/framework/{cache/data,sessions,views} storage/app/private storage/logs bootstrap/cache
+          touch .phase01-isolated
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > .phase01-index
+          composer install --no-interaction --prefer-dist --no-plugins --no-scripts
+          npm ci --ignore-scripts
+          printf 'APP_KEY=base64:%s\n' "$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+      - name: Install the local database relay
+        run: |
+          if ! command -v socat >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends socat
+          fi
+      - name: Migration, regression and independent-worker tests
+        env:
+          DB_PORT: "${{ job.services.db.ports['3306'] }}"
+        run: bash engineering/ci/run-network-isolated.sh
