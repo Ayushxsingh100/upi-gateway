@@ -13,6 +13,15 @@ Follow the [browser installation guide](docs/BROWSER-INSTALLATION.md) and deploy
 
 Follow the [engineering constitution](AGENTS.md), [preservation rules](engineering/phase-01.2/ENGINEERING_PRESERVATION.md), and [offline development setup](engineering/phase-01.1/PRIVATE_BASELINE_SETUP.md). Passing synthetic regression tests establishes local behavior for those fixtures. Upstream provider compatibility remains unverified.
 
+## Reference
+
+- [Local evaluation](docs/LOCAL-EVALUATION.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Merchant API and Sandbox](docs/API.md)
+- [Operation](docs/OPERATIONS-STATUS.md) and [backup and recovery](docs/BACKUP-RECOVERY.md)
+- [Release readiness](docs/RELEASE-READINESS.md) and [changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md)
+
 ## Security
 
 Report vulnerabilities privately using the [security policy](SECURITY.md). Keep credentials, payment details, customer and merchant information, and vulnerability evidence out of issues, pull requests, and commits.

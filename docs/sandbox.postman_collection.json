@@ -1,0 +1,187 @@
+{
+  "info": {
+    "name": "UPI Gateway — isolated Sandbox",
+    "description": "Local synthetic use. Set local Sandbox credentials and use a fresh merchantReference and idempotencyKey for each scenario. A create returns 201, its identical retry 200, and the changed amount 409.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "sandboxApiKey",
+      "value": ""
+    },
+    {
+      "key": "sandboxApiSecret",
+      "value": ""
+    },
+    {
+      "key": "merchantReference",
+      "value": "sandbox-review-001"
+    },
+    {
+      "key": "idempotencyKey",
+      "value": "sandbox-review-key-001"
+    }
+  ],
+  "item": [
+    {
+      "name": "Create synthetic order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Api-Key",
+            "value": "{{sandboxApiKey}}"
+          },
+          {
+            "key": "X-Api-Secret",
+            "value": "{{sandboxApiSecret}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotencyKey}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/orders",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amount\": \"12.01\",\n  \"client_order_id\": \"{{merchantReference}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Replay identical request",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Api-Key",
+            "value": "{{sandboxApiKey}}"
+          },
+          {
+            "key": "X-Api-Secret",
+            "value": "{{sandboxApiSecret}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotencyKey}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/orders",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amount\": \"12.01\",\n  \"client_order_id\": \"{{merchantReference}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Conflicting retry",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Api-Key",
+            "value": "{{sandboxApiKey}}"
+          },
+          {
+            "key": "X-Api-Secret",
+            "value": "{{sandboxApiSecret}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotencyKey}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/orders",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amount\": \"13.01\",\n  \"client_order_id\": \"{{merchantReference}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Read by merchant reference",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Api-Key",
+            "value": "{{sandboxApiKey}}"
+          },
+          {
+            "key": "X-Api-Secret",
+            "value": "{{sandboxApiSecret}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/orders/{{merchantReference}}"
+      }
+    },
+    {
+      "name": "Read Sandbox account list",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Api-Key",
+            "value": "{{sandboxApiKey}}"
+          },
+          {
+            "key": "X-Api-Secret",
+            "value": "{{sandboxApiSecret}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/accounts"
+      }
+    }
+  ]
+}
