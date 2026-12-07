@@ -48,7 +48,7 @@ jobs:
           Set-Content -Encoding ascii -LiteralPath (Join-Path $boundary '.gitignore') -Value '/.local-snapshot/'
           git init --quiet $boundary
           if ($LASTEXITCODE) { throw 'Could not initialize the canonical build boundary.' }
-          git archive --format=tar -o $archive HEAD
+          git -c core.autocrlf=false -c core.eol=lf archive --format=tar -o $archive HEAD
           if ($LASTEXITCODE) { throw 'Could not export the canonical build tree.' }
           tar.exe -xf $archive -C $build
           if ($LASTEXITCODE) { throw 'Could not extract the canonical build tree.' }
@@ -86,7 +86,14 @@ jobs:
             app/Models/Order.php app/Http/Controllers/Api app/Http/Middleware \
             app/Jobs/SendWebhook.php app/Services/WebhookOutboxDispatcher.php \
             routes resources/views/pay resources/views/sandbox-pay.blade.php
-          sha256sum --check engineering/ci/dependency-baseline.sha256
+          while read -r expected file; do
+            actual="$(git cat-file blob "HEAD:$file" | sha256sum)"
+            if [[ "${actual%% *}" != "$expected" ]]; then
+              echo "Approved dependency baseline differs: $file" >&2
+              exit 1
+            fi
+            echo "Verified approved dependency baseline: $file"
+          done < <(git show HEAD:engineering/ci/dependency-baseline.sha256)
           if git ls-files | grep -Ei '(^|/)(\.env($|\.(local|production|testing)$)|\.local-snapshot|[^/]*\.(zip|bundle|pem|key|sql)$)'; then
             exit 1
           fi
