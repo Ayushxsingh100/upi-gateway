@@ -7,3 +7,5 @@ A first valid request returns the usual 201 response. An identical retry returns
 The request identity covers amount at two decimal places, client order ID, explicit payment account, customer name, email and mobile, note and redirect URL. Omitted and null optional values are equivalent after the API's normal input trimming. Authentication, transport headers and unvalidated fields are excluded. Automatic account selection is recorded as a null requested account, so equivalent retries do not allocate again. Redirect destination policy applies when creating the original order.
 
 Run migrations before routing traffic to this code. Reservations and orders commit together. Retain the reservation with its original order and preserve it in database backups. For an application rollback, drain in-flight writes and roll back the code while leaving the populated table intact. Clients requiring replay should wait for the feature to be restored before retrying. The migration permits removal of an empty table only.
+
+Use the [Sandbox API quickstart](SANDBOX-API-QUICKSTART.md) to exercise replay locally.
