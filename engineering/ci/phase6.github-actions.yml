@@ -1,0 +1,136 @@
+# Local candidate. Review and approve separately before activation.
+name: UPI Gateway verification
+on:
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  integrity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate lock and syntax
+        run: |
+          composer validate --strict --no-check-publish
+          git ls-files -z '*.php' ':(exclude)*.blade.php' | xargs -0 -r -n1 php -l
+          npm ci --ignore-scripts
+          npm run build
+          node --test engineering/phase-01/tests/fixtures.test.mjs
+      - name: Compare protected integration sources and reject private files
+        run: |
+          set -euo pipefail
+          git diff --exit-code 9b882fdef45f7400f49630abf89dd3b03325e41e HEAD -- \
+            app/Services/Verifiers app/Support/PaytmChecksum.php \
+            app/Http/Controllers/CheckoutController.php app/Http/Controllers/SandboxCheckoutController.php app/Services/OrderService.php \
+            app/Models/Order.php app/Http/Controllers/Api app/Http/Middleware \
+            app/Jobs/SendWebhook.php app/Services/WebhookOutboxDispatcher.php \
+            routes resources/views/pay resources/views/sandbox-pay.blade.php
+          sha256sum --check engineering/ci/dependency-baseline.sha256
+          if git ls-files | grep -Ei '(^|/)(\.env($|\.(local|production|testing)$)|\.local-snapshot|[^/]*\.(zip|bundle|pem|key|sql)$)'; then
+            exit 1
+          fi
+          if git grep -IlE -e '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' -- . ':!engineering/ci/phase6.github-actions.yml'; then
+            exit 1
+          fi
+      - name: Locked dependency advisories
+        run: |
+          composer --no-plugins audit --locked
+          npm audit --package-lock-only --ignore-scripts
+
+  database:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [mysql:8.4, mariadb:11.8]
+    services:
+      db:
+        image: '${{ matrix.image }}'
+        env:
+          MYSQL_ROOT_PASSWORD: ci-disposable-root
+          MYSQL_DATABASE: phase01_c0dec0dec0de
+          MYSQL_USER: gateway_test
+          MYSQL_PASSWORD: ci-disposable-db
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping || mariadb-admin ping"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      APP_ENV: testing
+      APP_DEBUG: 'false'
+      APP_URL: http://127.0.0.1
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: '${{ job.services.db.ports[3306] }}'
+      DB_DATABASE: phase01_c0dec0dec0de
+      DB_USERNAME: gateway_test
+      DB_PASSWORD: ci-disposable-db
+      QUEUE_CONNECTION: database
+      CACHE_STORE: array
+      SESSION_DRIVER: array
+      FILESYSTEM_DISK: local
+      MAIL_MAILER: array
+      PHASE3_DISPOSABLE_DB_CONFIRM: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: bcmath,curl,dom,fileinfo,mbstring,pdo_mysql,posix,sodium,zip
+          tools: composer:v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Provision isolated lab
+        run: |
+          set -euo pipefail
+          test ! -e .env
+          lab="$PWD/.local-snapshot/phase-01/worktree"
+          mkdir -p "$lab"
+          git archive HEAD | tar -xf - -C "$lab"
+          cd "$lab"
+          mkdir -p storage/framework/{cache/data,sessions,views} storage/app/private storage/logs bootstrap/cache
+          touch .phase01-isolated
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > .phase01-index
+          composer install --no-interaction --prefer-dist --no-plugins --no-scripts
+          npm ci --ignore-scripts
+          printf 'APP_KEY=base64:%s\n' "$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+      - name: Migration, regression and independent-worker tests
+        run: |
+          set -euo pipefail
+          source="$PWD"
+          lab="$PWD/.local-snapshot/phase-01/worktree"
+          test "$DB_HOST" = 127.0.0.1
+          test "$DB_DATABASE" = phase01_c0dec0dec0de
+          cd "$lab"
+          offline() {
+            php -d allow_url_fopen=0 -d disable_functions=curl_exec,curl_multi_exec,fsockopen,pfsockopen,stream_socket_client,socket_create,socket_connect,gethostbyname,gethostbynamel,dns_get_record,exec,shell_exec,system,passthru,popen,mail "$@"
+          }
+          offline artisan view:cache
+          find storage/framework/views -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l
+          offline artisan migrate --force --no-interaction
+          offline artisan migrate:rollback --step=3 --force --no-interaction
+          offline artisan migrate --force --no-interaction
+          offline "$source/engineering/phase-01/tests/smoke.php" "$lab"
+          offline "$source/engineering/phase-01/tests/run.php" "$lab" --phase11 --mysql
+          offline "$source/engineering/phase-01/tests/installer-hardening.php" "$lab"
+          for scenario in idempotency webhook rotation write-limit; do
+            offline "$source/engineering/phase-01.1/concurrency/$scenario.php" "$lab"
+          done
+          offline "$source/engineering/phase-01.1/tests/dependency-bounded.php" "$lab"
+          node --test "$source/engineering/phase-01/tests/fixtures.test.mjs" "$source/engineering/phase-01.1/tests/dependency.test.mjs"

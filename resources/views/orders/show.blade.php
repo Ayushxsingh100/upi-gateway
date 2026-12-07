@@ -130,7 +130,7 @@
                 @php $webhookUrl = $order->environment === 'sandbox' ? $order->user->sandbox_webhook_url : $order->user->webhook_url; @endphp
                 @if ($webhookUrl)<span class="text-xs text-slate-500 font-mono truncate max-w-xs">{{ $webhookUrl }}</span>@endif
             </div>
-            @if ($order->webhookLogs->isEmpty())
+            @if ($webhookHistory->isEmpty())
                 <x-empty icon="link" :title="$webhookUrl ? 'No webhooks sent yet' : 'No webhook URL set'"
                     :text="$webhookUrl ? 'Events are sent when the order status changes.' : 'Add the matching environment webhook URL to receive events.'">
                     @unless ($webhookUrl)<a href="{{ route('settings') }}" class="btn btn-secondary">Set webhook URL</a>@endunless
@@ -139,7 +139,7 @@
                 <div class="overflow-x-auto"><table class="min-w-full divide-y divide-slate-100">
                     <thead class="bg-slate-50/70"><tr><th class="th">Event</th><th class="th">Attempt</th><th class="th">Response</th><th class="th">Time</th></tr></thead>
                     <tbody class="divide-y divide-slate-100">
-                    @foreach ($order->webhookLogs->sortByDesc('id') as $log)
+                    @foreach ($webhookHistory as $log)
                         <tr>
                             <td class="td font-mono text-xs">{{ $log->event }}</td>
                             <td class="td text-slate-600">#{{ $log->attempt }}</td>
@@ -149,11 +149,14 @@
                                 </span>
                                 @if($log->error_label)<div class="text-xs text-slate-400 font-mono">{{ $log->error_label }}</div>@endif
                             </td>
-                            <td class="td text-slate-500 whitespace-nowrap">{{ $log->created_at->format('d M, h:i:s A') }}</td>
+                            <td class="td text-slate-500 whitespace-nowrap">{{ $log->created_at?->format('d M, h:i:s A') ?? '—' }}</td>
                         </tr>
                     @endforeach
                     </tbody>
                 </table></div>
+            @endif
+            @if ($webhookHistory->hasPages())
+                <div class="px-5 py-3 border-t border-slate-100">{{ $webhookHistory->links() }}</div>
             @endif
         </div>
     </div>

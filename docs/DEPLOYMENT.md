@@ -1,15 +1,15 @@
 # Domains, subdomains and subdirectories
 
-The same production package supports a main domain, a subdomain or a URL prefix. The application URL is the public address, for example `https://example.com`, `https://pay.example.com` or `https://example.com/payment`. Never append `/public` to that URL.
+A complete reviewed deployment bundle supports a main domain, a subdomain or a URL prefix. The application URL is the public address, for example `https://example.com`, `https://pay.example.com` or `https://example.com/payment`. Never append `/public` to that URL.
 
 Only the package's **public directory** may be served. Keep the application, `.env`, dependencies, database files, logs and private storage outside the publicly served tree. PHP cannot protect files that a web server serves without invoking PHP. Nginx ignores `.htaccess`; uploading a ZIP alone cannot configure Nginx or prove private files are protected.
 
 ## Before entering database credentials
 
-1. Extract the production package using the panel File Manager. Do not copy an existing installation's `.env` into a new public directory.
+1. Extract the reviewed bundle using the panel File Manager. Do not copy an existing installation's `.env` into a new public directory.
 2. Configure the public directory or public-only URL mount below. Leave the parent website's document root and unrelated rules unchanged.
-3. Open the installer. Check the detected URL, including its subdirectory prefix. The requirements screen checks clean routing, the Vite manifest and actual CSS/JS files, and a harmless private sentinel. The Continue link is enabled only after these browser checks pass. These checks are diagnostic evidence, not a replacement for correct server configuration.
-4. Finish installation. The installer writes `APP_URL`, `ASSET_URL`, a prefix-scoped `SESSION_PATH`, and the HTTPS cookie setting. Never share `.env`, passwords or server access with the application vendor.
+3. Prepare the [private filesystem and PHP runtime](BROWSER-INSTALLATION.md#before-first-web-access) before opening the installer. Check the detected URL, including its subdirectory prefix. The requirements screen checks clean routing, the Vite manifest and actual CSS/JS files, and a harmless private sentinel. The Continue link is enabled only after these browser checks pass. These checks are diagnostic evidence, not a replacement for correct server configuration.
+4. Authorize setup with the current code obtained from an independent private hosting login or shell. Follow the [browser installation procedure](BROWSER-INSTALLATION.md#standalone-wizard) through migration, administrator creation, and locking. The installer writes `APP_URL`, `ASSET_URL`, a prefix-scoped `SESSION_PATH`, and the HTTPS cookie setting. Never share `.env`, passwords or server access with the application vendor.
 
 Diagnostics use **PASS**, **WARNING**, **FAIL** and **NOT CHECKED** explicitly. A fresh installer probe identifies the PHP front controller; after database setup, the diagnostic route must identify Laravel. The session check performs a real CSRF-protected POST. The final page checks the configured login/dashboard addresses and that the native installer returns 403 before enabling its login link. A final-check failure does not reopen an already locked installer.
 
@@ -84,14 +84,20 @@ Files written to the **public** filesystem disk are served at `<APP_URL>/storage
 
 ## Browser acceptance checks
 
-For each chosen domain/prefix, verify the application root, login, dashboard, docs, a manifest-listed CSS file and JS file, an authenticated API request, a payment link and provider return URL, and a public file saved by the application. Check that a login submission without a CSRF token fails and a legitimate login persists across navigation. An administrator uses the same login page and retains the administrator controls.
+For each chosen domain/prefix, verify the application root, login, dashboard, docs, a manifest-listed CSS file and JS file, an authenticated API request and an isolated synthetic payment link, and a public file saved by the application. Check that a login submission without a CSRF token fails and a legitimate login persists across navigation. An administrator uses the same login page and retains the administrator controls.
 
 Verify `.env`, `vendor/`, `app/`, `config/`, private storage and `deployment-private-check.txt` return 403 or 404. Confirm the parent website still works. Do not treat a styled login page alone as proof of safe deployment. Clear relevant CDN caches after configuration changes.
 
 If `.env` was previously publicly readable, block access first and review access logs and exposed credentials. Do not blindly rotate `APP_KEY`: encrypted data requires a coordinated migration/recovery plan.
 
+## Credential handling during setup
+
+Keep `APP_DEBUG=false` and configure the web PHP handler with `display_errors=Off`, `display_startup_errors=Off`, and `zend.exception_ignore_args=On`. Keep useful error logging enabled in a restricted destination. Check settings in the active web handler or service configuration and keep diagnostics private.
+
+Audit every access and error log for the operator's request path through Apache or Nginx, any reverse proxy, CDN, WAF, and PHP. Use a metadata-only access format and exclude request and response bodies, cookies, authorization headers, and credential values from logs, traces, exception reports, and replay tools. Keep request inspectors, enhanced installer diagnostics, and debugging tools disabled for setup. Exclude sensitive fields from any monitoring that must run.
+
+Test with synthetic credentials on the intended deployment. Exercise failed submissions and a complete setup, then inspect the browser responses, protected session storage, Laravel and PHP logs, access and error logs, and any monitoring exports. Verify that the temporary credential files and logs cannot be fetched and restrict who can read or export them. Use a stable HTTPS address and submit secrets only in the form body. Continue only after the provider confirms any host-managed layers you cannot inspect.
+
 ## Verification limits
 
-Automated checks cover application URLs and isolated local Nginx/PHP-FPM and Apache/PHP-FPM deployments. These do not certify every control-panel version. Live aaPanel, cPanel, CyberPanel, Plesk and DirectAdmin verification requires an approved isolated hosting installation; the product does not silently edit their configurations.
-
-Developer-only hosting tests are in `tests/Hosting`. They exercise domains, subdomains, subdirectories and nested subdirectories using private server processes, real Chromium checks and disposable databases. The MySQL installer test creates a separate local daemon and data directory; it never reuses a running MySQL server. Both production and GitHub-style archives are checked for runtime files, storage skeletons, compiled assets and forbidden content before extraction tests. These tools and their locked browser dependencies are excluded from distribution ZIPs and are not customer installation prerequisites.
+The Phase 2.1 acceptance lab exercised the shipped browser path using Nginx and PHP-CGI on Windows. Apache on Linux was checked for installer startup and private-file isolation with a public document root and with the shipped shared-root rewrite rules. Managed control panels, other PHP handlers, reverse proxies and subdirectory mappings require deployment-specific checks. Use synthetic data, keep private logs restricted, and check body capture at each ingress and monitoring layer. See the [troubleshooting and recovery checklist](BROWSER-INSTALLATION.md#troubleshooting-and-recovery).

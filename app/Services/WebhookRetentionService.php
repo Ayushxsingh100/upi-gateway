@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Order;
 use App\Models\WebhookOutbox;
+use App\Support\RotatingBatch;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -149,28 +150,42 @@ class WebhookRetentionService
      */
     public function pruneEligibleLogs(int $chunkSize = 100): int
     {
+        $chunkSize = max(1, min(1000, $chunkSize));
         $retentionDays = max(1, (int) config('webhooks.retention_days', 30));
         $cutoff = now()->subDays($retentionDays);
 
         $graceHours = max(0, (int) config('gateway.late_payment_grace_hours', 24));
         $skewSeconds = max(0, (int) config('gateway.evidence_clock_skew_seconds', 300));
         $lateRecoveryBufferSeconds = ($graceHours * 3600) + $skewSeconds;
+        $expiryCutoff = $cutoff->copy()->subSeconds($lateRecoveryBufferSeconds);
 
-        $candidateLogs = DB::table('webhook_logs')
+        $eligible = DB::table('webhook_logs')
             ->where('created_at', '<=', $cutoff)
-            ->orderBy('id')
-            ->limit($chunkSize)
-            ->get();
+            ->whereExists(function ($orders) use ($cutoff, $expiryCutoff) {
+                $orders->selectRaw('1')->from('orders')
+                    ->whereColumn('orders.id', 'webhook_logs.order_id')
+                    ->where(function ($eligible) use ($cutoff, $expiryCutoff) {
+                        $eligible->where(fn ($q) => $q->where('status', Order::PAID)
+                            ->where('paid_at', '<=', $cutoff))
+                            ->orWhere(fn ($q) => $q->where('status', Order::EXPIRED)
+                                ->whereRaw('COALESCE(original_expires_at, expires_at) <= ?', [$expiryCutoff]))
+                            ->orWhere(fn ($q) => $q->where('status', Order::FAILED)
+                                ->where('environment', Order::SANDBOX)
+                                ->where('sandbox_simulated_at', '<=', $cutoff));
+                    });
+            })
+            ->whereNotExists(function ($outbox) {
+                $outbox->selectRaw('1')->from('webhook_outbox')
+                    ->whereColumn('webhook_outbox.order_id', 'webhook_logs.order_id')
+                    ->where(fn ($q) => $q->whereNull('delivered_at')
+                        ->orWhereNull('status')->orWhere('status', '!=', 'delivered'));
+            });
+        $candidateLogs = RotatingBatch::select($eligible, 'webhooks:retention:log-cursor', $chunkSize);
 
         $archivedCount = 0;
 
         foreach ($candidateLogs as $log) {
-            $order = Order::find($log->order_id);
-            if (! $order || ! $this->isOrderEligibleForLogArchival($order, $retentionDays, $lateRecoveryBufferSeconds)) {
-                continue;
-            }
-
-            $archived = $this->archiveSingleLogWithConflictProtection($log);
+            $archived = $this->archiveSingleLogWithConflictProtection($log->id, $retentionDays, $lateRecoveryBufferSeconds);
             if ($archived) {
                 $archivedCount++;
             }
@@ -230,9 +245,15 @@ class WebhookRetentionService
     /**
      * Move a single log from active to archive with 13-column conflict protection.
      */
-    private function archiveSingleLogWithConflictProtection(object $log): bool
+    private function archiveSingleLogWithConflictProtection(int $id, int $retentionDays, int $lateRecoveryBufferSeconds): bool
     {
-        return DB::transaction(function () use ($log) {
+        return DB::transaction(function () use ($id, $retentionDays, $lateRecoveryBufferSeconds) {
+            $log = DB::table('webhook_logs')->where('id', $id)->lockForUpdate()->first();
+            $order = $log ? Order::find($log->order_id) : null;
+            if (! $order || ! $this->isOrderEligibleForLogArchival($order, $retentionDays, $lateRecoveryBufferSeconds)) {
+                return false;
+            }
+
             $existing = DB::table('archived_webhook_logs')->where('id', $log->id)->first();
 
             if ($existing !== null) {

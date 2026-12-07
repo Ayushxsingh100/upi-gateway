@@ -6,6 +6,7 @@ use App\Support\InstallationManager;
 use App\Support\NativeInstallerSession;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\Artisan;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 /**
  * Root-level Browser Installation Wizard for cPanel and Shared Hosting.
@@ -352,11 +353,6 @@ try {
     return;
 }
 
-if (empty($_SESSION['_installer_setup_token'])) {
-    if ($token = $installer->getSetupToken()) {
-        $_SESSION['_installer_setup_token'] = $token;
-    }
-}
 if (empty($_SESSION['_installer_diagnostic_token'])) {
     $_SESSION['_installer_diagnostic_token'] = bin2hex(random_bytes(16));
 }
@@ -369,6 +365,10 @@ $success = null;
 $method = $_SERVER['REQUEST_METHOD'] ?? (function_exists('request') ? request()->method() : 'GET');
 $requestServer = function_exists('request') && request() ? (array) request()->server() : [];
 $serverState = $installer->serverState($_SERVER, $requestServer, PHP_SAPI);
+$setupTransportAllowed = $installer->allowsSetupTransport(
+    $serverState,
+    $installer->detectApplicationUrl(null, $serverState)
+);
 
 // Validate CSRF token on POST
 if ($method === 'POST') {
@@ -382,6 +382,48 @@ if ($method === 'POST') {
 }
 
 // ── 5. Action Handlers ───────────────────────────────────────────────────────
+if ($step === 'authorize') {
+    if ($method !== 'POST') {
+        installer_redirect($installerUrl.'?step=database');
+
+        return;
+    }
+    if (! $error) {
+        try {
+            if (! $setupTransportAllowed) {
+                http_response_code(403);
+                $error = 'Authorize setup over HTTPS or loopback.';
+            } elseif (! $installer->setupSessionStorageIsPrivate()) {
+                http_response_code(503);
+                $error = 'Installer session storage is unavailable.';
+            } elseif (($grant = $installer->authorizeOperator($_POST['setup_token'] ?? null, (string) ($serverState['REMOTE_ADDR'] ?? ''))) === null) {
+                http_response_code(403);
+                $error = 'The operator code is invalid or expired.';
+            } elseif (! session_regenerate_id(true)) {
+                http_response_code(503);
+                $error = 'The authorized setup session could not be created.';
+            } else {
+                $_SESSION[InstallationManager::OPERATOR_GRANT] = $grant;
+                $_SESSION['_installer_db_configured'] = $installer->verifySavedDatabaseConfiguration();
+                installer_redirect($installerUrl.($_SESSION['_installer_db_configured'] ? '?step=migrate' : '?step=database'));
+
+                return;
+            }
+        } catch (HttpExceptionInterface $e) {
+            http_response_code($e->getStatusCode());
+            $retryAfter = $e->getHeaders()['Retry-After'] ?? null;
+            if ($retryAfter !== null) {
+                header('Retry-After: '.$retryAfter);
+            }
+            $error = 'Too many setup attempts. Try again shortly.';
+        } catch (RuntimeException) {
+            http_response_code(503);
+            $error = 'Installer authorization storage is unavailable.';
+        }
+    }
+    $step = 'database';
+}
+
 if ($method === 'POST' && $step === 'deployment-check') {
     header('Content-Type: application/json');
     header('Cache-Control: no-store');
@@ -409,12 +451,8 @@ if ($method === 'POST' && $step === 'deployment-check') {
         $_SESSION['_installer_diagnostic_token'] = bin2hex(random_bytes(16));
 
         $stage = preg_match('/^[a-z_]{1,40}$/', (string) ($_POST['stage'] ?? '')) ? (string) $_POST['stage'] : 'unknown';
-        $rawMessage = (string) ($_POST['message'] ?? 'Unknown readiness failure');
-        $sanitizedMessage = preg_replace('/(?:\x1b\[[0-9;]*[a-zA-Z]|[\x00-\x1f\x7f])/', ' ', $rawMessage);
-        $sanitizedMessage = trim(preg_replace('/\s+/', ' ', (string) $sanitizedMessage));
         error_log('[UPI Gateway installer] Browser readiness check failed: '.json_encode([
             'stage' => $stage,
-            'message' => mb_substr($sanitizedMessage, 0, 500),
             'url_prefix' => $installerBasePath,
         ], JSON_UNESCAPED_SLASHES));
         echo json_encode(['logged' => true]);
@@ -469,14 +507,24 @@ if (! $error && $step === 'database') {
     }
 }
 
-if (in_array($step, ['migrate', 'admin'], true) && empty($_SESSION['_installer_setup_authorized'])) {
-    // A verified .env database configuration survives a lost PHP session. Do
-    // not restore setup authorization unless the persisted credentials still
-    // connect successfully to the configured local database.
-    if ($installer->verifySavedDatabaseConfiguration()) {
-        $_SESSION['_installer_db_configured'] = true;
-        $_SESSION['_installer_setup_authorized'] = true;
-    } elseif ($method === 'POST') {
+$setupAuthorized = $setupTransportAllowed && $installer->isRequestAuthorized();
+if (in_array($step, ['database', 'migrate', 'admin'], true) && ! $setupAuthorized) {
+    if ($method === 'POST' && ! $error) {
+        http_response_code(403);
+        $error = 'Authorize setup with the operator code before continuing.';
+        $step = 'database';
+    } elseif ($method === 'GET' && $step !== 'database') {
+        installer_redirect($installerUrl.'?step=database');
+
+        return;
+    } else {
+        $step = 'database';
+    }
+}
+
+if ($setupAuthorized && in_array($step, ['migrate', 'admin'], true)
+    && empty($_SESSION['_installer_db_configured']) && ! $installer->verifySavedDatabaseConfiguration()) {
+    if ($method === 'POST') {
         http_response_code(403);
         $error = 'Database setup must be completed before proceeding.';
     } else {
@@ -499,14 +547,6 @@ if ($step === 'admin' && ! $installer->databaseIsMigrated()) {
 
 if ($method === 'POST' && ! $error) {
     if (! $error && $step === 'database') {
-        if (empty($_SESSION['_installer_setup_authorized'])) {
-            $setupToken = $_POST['setup_token'] ?? ($_SESSION['_installer_setup_token'] ?? null);
-            if (! is_string($setupToken) || ! $installer->validSetupToken($setupToken)) {
-                http_response_code(403);
-                $error = 'Installer setup authorization token is invalid, expired, or already used.';
-            }
-        }
-
         $dbHost = trim($_POST['db_host'] ?? '');
         $dbPort = (int) ($_POST['db_port'] ?? 3306);
         $dbDatabase = trim($_POST['db_database'] ?? '');
@@ -532,15 +572,7 @@ if ($method === 'POST' && ! $error) {
                     'db_password' => $dbPassword,
                 ]);
 
-                if (empty($_SESSION['_installer_setup_authorized'])) {
-                    if (! is_string($setupToken) || ! $installer->consumeSetupToken($setupToken)) {
-                        http_response_code(403);
-                        $error = 'Installer setup authorization token could not be verified.';
-                    }
-                }
-
-                if (! $error) {
-                    // Write environment atomically
+                $installer->withAuthorizedSetup(null, function () use ($installer, $dbHost, $dbPort, $dbDatabase, $dbUsername, $dbPassword, $appName, $appUrl): void {
                     $installer->writeEnvironment([
                         'db_connection' => 'mysql',
                         'db_host' => $dbHost,
@@ -553,48 +585,33 @@ if ($method === 'POST' && ! $error) {
                     ]);
 
                     Artisan::call('config:clear');
-                    session_regenerate_id(true);
-                    unset($_SESSION['_installer_setup_token']);
-                    $_SESSION['_installer_db_configured'] = true;
-                    $_SESSION['_installer_setup_authorized'] = true;
-                    installer_redirect($installerUrl.'?step=migrate');
+                });
+                $_SESSION['_installer_db_configured'] = true;
+                installer_redirect($installerUrl.'?step=migrate');
 
-                    return;
-                }
+                return;
             } catch (Throwable) {
                 $error = 'Could not connect to the database with the provided credentials. Check database name, username, password and host in cPanel.';
             }
         }
     } elseif ($step === 'migrate') {
         try {
-            $exitCode = Artisan::call('migrate', ['--force' => true]);
+            $exitCode = $installer->withAuthorizedSetup(null, fn () => Artisan::call('migrate', ['--force' => true]));
             if ($exitCode === 0 && $installer->databaseIsMigrated()) {
                 $_SESSION['_installer_migrated'] = true;
                 installer_redirect($installerUrl.'?step=admin');
 
                 return;
             } else {
-                $migrationOutput = trim(preg_replace('/\s+/', ' ', Artisan::output()));
-                $databasePassword = (string) config('database.connections.mysql.password', '');
-                if ($databasePassword !== '') {
-                    $migrationOutput = str_replace($databasePassword, '[redacted]', $migrationOutput);
-                }
                 error_log('[UPI Gateway installer] Database migration returned a non-zero exit code: '.json_encode([
                     'exit_code' => $exitCode,
-                    'output' => mb_substr($migrationOutput, 0, 1500),
                 ], JSON_UNESCAPED_SLASHES));
                 $error = 'Database migration did not complete successfully. Check server logs.';
             }
         } catch (Throwable $e) {
-            $migrationMessage = trim(preg_replace('/\s+/', ' ', $e->getMessage()));
-            $databasePassword = (string) config('database.connections.mysql.password', '');
-            if ($databasePassword !== '') {
-                $migrationMessage = str_replace($databasePassword, '[redacted]', $migrationMessage);
-            }
             error_log('[UPI Gateway installer] Database migration threw an exception: '.json_encode([
                 'exception' => get_class($e),
                 'code' => $e->getCode(),
-                'message' => mb_substr($migrationMessage, 0, 1500),
             ], JSON_UNESCAPED_SLASHES));
             $error = 'Database migration failed. Check the server error log for details before retrying.';
         }
@@ -616,8 +633,10 @@ if ($method === 'POST' && ! $error) {
 
         if (! $error) {
             try {
-                $installer->createAdminUser($adminName, $adminEmail, $adminPassword);
-                $installer->markInstalled();
+                $installer->withAuthorizedSetup(null, function () use ($installer, $adminName, $adminEmail, $adminPassword): void {
+                    $installer->createAdminUser($adminName, $adminEmail, $adminPassword);
+                    $installer->markInstalled();
+                });
                 $_SESSION = [];
                 session_regenerate_id(true);
                 $_SESSION['_installer_completed'] = true;
@@ -799,12 +818,21 @@ if (! $allPassed) {
                 'nativeInstaller' => true,
             ])->render() ?>
 
-        <?php } elseif (! $error && $step === 'database') { ?>
+        <?php } elseif ($step === 'database') { ?>
+            <?php if (! $setupAuthorized) { ?>
+            <h2>Authorize setup</h2>
+            <p class="subtitle">Read the code before the first colon in <code>storage/installer-setup-token</code> using your server shell or private hosting file manager.</p>
+            <form method="POST" action="<?= htmlspecialchars($installerUrl, ENT_QUOTES, 'UTF-8') ?>?step=authorize">
+                <input type="hidden" name="_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                <label for="setup_token">Operator code</label>
+                <input type="password" id="setup_token" name="setup_token" autocomplete="off" required>
+                <button type="submit" class="btn">Authorize setup</button>
+            </form>
+            <?php } else { ?>
             <h2>Database Configuration</h2>
             <p class="subtitle">Enter your MySQL database credentials created in cPanel MySQL Databases.</p>
             <form method="POST" action="<?= htmlspecialchars($installerUrl, ENT_QUOTES, 'UTF-8') ?>?step=database">
                 <input type="hidden" name="_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
-                <input type="hidden" name="setup_token" value="<?= htmlspecialchars($_SESSION['_installer_setup_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
                 <div class="form-group">
                     <label>Application Name</label>
                     <input type="text" name="app_name" value="<?= htmlspecialchars($_POST['app_name'] ?? 'UPI Gateway', ENT_QUOTES, 'UTF-8') ?>" required>
@@ -838,6 +866,7 @@ if (! $allPassed) {
                 </div>
                 <button type="submit" class="btn">Test Connection &amp; Save Configuration</button>
             </form>
+            <?php } ?>
 
         <?php } elseif ($step === 'migrate') { ?>
             <h2>Database Migrations</h2>

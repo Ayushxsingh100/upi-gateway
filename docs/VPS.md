@@ -1,6 +1,6 @@
 # Ubuntu VPS Installation
 
-Ubuntu VPS deployment uses Nginx, PHP-FPM, and MySQL. These commands prepare the server; the final application setup is completed through the same browser wizard described in [INSTALLATION.md](INSTALLATION.md).
+This example uses Nginx, PHP-FPM, and a local MySQL database on Ubuntu. Use it for an isolated installation with synthetic data while production releases and live payments are on hold. These commands prepare the server; the final application setup is completed through the same browser wizard described in [BROWSER-INSTALLATION.md](BROWSER-INSTALLATION.md).
 
 The installer disables public registration by default. To intentionally open merchant signup, set `ALLOW_REGISTRATION=true` in the private `.env` file and run `php artisan config:cache` if configuration is cached. Set it back to `false` to close signup; existing merchant login and administrator merchant controls remain available.
 
@@ -12,11 +12,11 @@ sudo apt install nginx mysql-server php8.2-fpm php8.2-cli php8.2-mysql \
   php8.2-mbstring php8.2-xml php8.2-curl php8.2-zip php8.2-bcmath unzip
 ```
 
-Verify PHP and required modules:
+The package names above illustrate PHP 8.2. Use a supported PHP version from your distribution and verify the active web PHP configuration against the [complete PHP checklist](BROWSER-INSTALLATION.md#before-first-web-access). CLI output is a separate check:
 
 ```bash
 php -v
-php -m | grep -E 'PDO|pdo_mysql|openssl|mbstring|tokenizer|json|curl|fileinfo|xml'
+php -m
 ```
 
 ## 2. Create the MySQL database
@@ -33,55 +33,40 @@ FLUSH PRIVILEGES;
 EXIT;
 ```
 
-### Remote or Managed MySQL Database (e.g. AWS RDS, DigitalOcean)
+Use the database endpoint and schema-specific account you provisioned. The installer defaults to loopback. A separately managed remote database requires host-validated private connectivity, explicit `INSTALLER_ALLOW_REMOTE_DB` configuration, and separate acceptance testing.
 
-By default, the web installation wizard strictly restricts database connections to local loopback addresses (`127.0.0.1` or `localhost`) to prevent SSRF and database credential exfiltration during web setup.
+## 3. Place the application and set POSIX permissions
 
-To use an external or cloud-managed database server, configure `INSTALLER_ALLOW_REMOTE_DB=true` before opening the installation wizard:
+Extract the reviewed deployment bundle into `/var/www/upi-gateway`. If preparing a bundle from source, install the locked Composer runtime dependencies in your build environment. Verify both `vendor/autoload.php` and `public/build/manifest.json` before deployment.
 
-1. **Option A: Pre-configure `.env` (Recommended):**
-   ```bash
-   echo "INSTALLER_ALLOW_REMOTE_DB=true" > /var/www/upi-gateway/.env
-   sudo chown www-data:www-data /var/www/upi-gateway/.env
-   sudo chmod 600 /var/www/upi-gateway/.env
-   ```
-
-2. **Option B: PHP-FPM Pool Environment:**
-   In your PHP-FPM pool configuration (e.g. `/etc/php/8.2/fpm/pool.d/www.conf`):
-   ```ini
-   env[INSTALLER_ALLOW_REMOTE_DB] = true
-   ```
-   Then reload PHP-FPM: `sudo systemctl reload php8.2-fpm`.
-
-Once enabled, you can enter your remote database hostname or IP (e.g. `db.internal`, `rds.ap-south-1.amazonaws.com`, or private VPC IP) in the wizard. Remote hosts must be valid domain names or IP addresses; injection characters, quotes, and whitespace are rejected.
-
-## 3. Place the application
-
-Upload or clone the release into `/var/www/upi-gateway`. If dependencies are not bundled, run `composer install --no-dev --prefer-dist --optimize-autoloader` before changing ownership. The deployed project must contain `vendor/autoload.php` and `public/build`.
+Configure a dedicated PHP-FPM pool identity. For a fresh copy, the following example assumes it is `upi-gateway`. Its identity must own the application root during setup so it can create and atomically replace `.env`. Keep higher ancestors protected against untrusted writes.
 
 ```bash
-sudo chown -R www-data:www-data /var/www/upi-gateway
-sudo chmod -R ug+rwX /var/www/upi-gateway/storage /var/www/upi-gateway/bootstrap/cache
+sudo chown upi-gateway:upi-gateway /var/www/upi-gateway
+sudo chmod 0755 /var/www/upi-gateway
+sudo chown -R upi-gateway:upi-gateway /var/www/upi-gateway/storage /var/www/upi-gateway/bootstrap/cache
+sudo install -d -o upi-gateway -g upi-gateway -m 0700 \
+  /var/www/upi-gateway/storage/framework/sessions
+sudo chmod 0700 /var/www/upi-gateway/storage /var/www/upi-gateway/storage/framework/sessions
 ```
+
+Check that the PHP pool can write the needed storage and cache paths. Keep existing private setup files, including any pre-existing `.env`, owned by the PHP identity and at `0600`. See [private filesystem setup](BROWSER-INSTALLATION.md#private-filesystem-setup) for details and Windows ACL requirements.
 
 ## 4. Configure Nginx and PHP-FPM
 
-Create an Nginx site whose root is `/var/www/upi-gateway/public` and whose PHP handler points to the installed PHP-FPM socket, for example:
+Add these routing directives to the HTTPS Nginx virtual host. Use the actual socket for the dedicated PHP-FPM pool.
 
 ```nginx
-server {
-    listen 80;
-    server_name your-domain.example;
-    root /var/www/upi-gateway/public;
+root /var/www/upi-gateway/public;
+index index.php;
 
-    index index.php;
-    location / { try_files $uri $uri/ /index.php?$query_string; }
-    location ~ \.php$ {
-        include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:/run/php/php8.2-fpm.sock;
-    }
-    location ~ /\. { deny all; }
+location / { try_files $uri $uri/ /index.php?$query_string; }
+location ~ ^/(index|install)\.php$ {
+    include snippets/fastcgi-php.conf;
+    fastcgi_pass unix:/run/php/upi-gateway.sock;
 }
+location ~ \.php(?:/|$) { return 404; }
+location ~ /\. { deny all; }
 ```
 
 ```bash
@@ -93,15 +78,13 @@ sudo systemctl reload nginx
 
 Use the public-only mount generated by the installer, with the active PHP-FPM address from your server configuration. See [Domains, subdomains and subdirectories](DEPLOYMENT.md) for the required alias, PHP forwarding, security checks and panel workflows. The parent website's document root remains unchanged. Do not use a project-root `try_files $uri` rule: it can expose private files and let physical folders shadow routes.
 
-Issue a TLS certificate with the approved certificate tooling before production use. Set the document root to `public/`; never point Nginx at the project root.
+Configure and validate TLS before opening the installer on a public hostname. Set the document root to `public/`; never point Nginx at the project root.
 
 For a TLS-terminating reverse proxy, set `APP_URL=https://your-domain.example` and `TRUSTED_PROXIES` to the comma-separated IP addresses or CIDR ranges of proxies that connect directly to PHP (for example, `10.0.0.5`). Never use `*`. At the public edge, replace client-supplied `X-Forwarded-For` and `X-Forwarded-Proto` with the verified client address and scheme; pass those headers only through trusted internal proxies. Restrict origin access to those proxies. For Cloudflare, use its current published proxy IP ranges and keep them updated; do not trust `CF-Connecting-IP` or client-supplied forwarded headers directly. Production payment URLs use the canonical `APP_URL` host and HTTPS. Verify HSTS on a public HTTPS response after deployment.
 
-The browser installation wizard is passwordless, secure, and straightforward. On first access, inspect requirements and proceed directly to database setup. The database setup screen requires only your standard MySQL credentials without manual tokens or passwords. For security, database connections must be local (`127.0.0.1` or `localhost`) by default, or set `INSTALLER_ALLOW_REMOTE_DB=true` before running the wizard if using an external database. Successful installation automatically locks the installer.
-
 ## 5. Run the web wizard
 
-Open `https://your-domain.example/`. The wizard checks PHP/PDO MySQL and writable paths, tests the MySQL credentials, writes `.env` and `APP_KEY`, runs migrations, creates the first administrator, and locks the installer. Follow [INSTALLATION.md](INSTALLATION.md) for each screen.
+Open `https://your-domain.example/` and follow the [standalone wizard](BROWSER-INSTALLATION.md#standalone-wizard). Read the current code through authorized server access and submit it in the setup form. After migrations and first administrator creation, confirm re-entry is blocked. Use the [recovery steps](BROWSER-INSTALLATION.md#troubleshooting-and-recovery) if the session is lost.
 
 ## 6. Queue and scheduler
 
@@ -129,6 +112,8 @@ If you scale horizontally with multiple VPS instances behind a load balancer (su
 - If keys differ between nodes, requests routed to another node will fail to decrypt session cookies or database records, repeatedly logging users out.
 
 ### Key Rotation with `APP_PREVIOUS_KEYS`
+
+Before retiring a previous key, follow the [credential key guide](CREDENTIAL-KEYS.md) and run the active-key verification on the primary database while writes are paused.
 To rotate `APP_KEY` without terminating active merchant sessions:
 1. Generate a new key with `php artisan key:generate --show`.
 2. Move the old key to `APP_PREVIOUS_KEYS` in `.env` and set the new key:
@@ -139,7 +124,7 @@ To rotate `APP_KEY` without terminating active merchant sessions:
    (For multiple previous keys, separate with commas: `key1,key2`).
 3. Re-cache configuration: `php artisan config:cache`.
 4. Laravel will decrypt existing sessions using `APP_PREVIOUS_KEYS` and automatically re-encrypt them with the new `APP_KEY` as requests occur.
-5. After `SESSION_LIFETIME` minutes have elapsed (default 120 minutes), all active sessions have rotated to the new key, and `APP_PREVIOUS_KEYS` can be safely cleared.
+5. Retire a previous key only after verifying that sensitive data encrypted with it has been migrated or can be recovered. Session expiry alone does not cover encrypted merchant and provider records.
 
 ### Safe Migration Procedure for Existing Installations
 If migrating an existing production VPS from `SESSION_ENCRYPT=false` to `SESSION_ENCRYPT=true`:

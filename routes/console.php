@@ -7,6 +7,7 @@ use App\Models\WebhookOutbox;
 use App\Services\OrderService;
 use App\Services\VerificationProcessInspector;
 use App\Services\WebhookOutboxDispatcher;
+use App\Support\RotatingBatch;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -77,12 +78,7 @@ Artisan::command('orders:check-pending', function (OrderService $orders) {
 
             $pendingMetrics['eligible'] = (clone $pendingQuery)->count();
 
-            $pendingOrders = (clone $pendingQuery)
-                ->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END ASC')
-                ->orderBy('last_checked_at', 'asc')
-                ->orderBy('id', 'asc')
-                ->limit($pendingBatchSize)
-                ->get();
+            $pendingOrders = RotatingBatch::select($pendingQuery, 'scheduler:orders:pending-cursor', $pendingBatchSize);
 
             $pendingMetrics['selected'] = $pendingOrders->count();
 
@@ -104,14 +100,11 @@ Artisan::command('orders:check-pending', function (OrderService $orders) {
                     // Invalid legacy account assignments must not stop expiry
                     // and verification of the other merchants' pending orders.
                     $pendingMetrics['rejected']++;
-                    // Advance last_checked_at so misconfigured accounts cannot starve other pending orders
-                    Order::whereKey($order->id)->update(['last_checked_at' => now()]);
                     Log::warning('Pending order verification rejected', $orders->verificationLogContext($order) + [
                         'validation_fields' => array_keys($e->errors()),
                     ]);
                 } catch (Throwable $e) {
                     $pendingMetrics['failed']++;
-                    Order::whereKey($order->id)->update(['last_checked_at' => now()]);
                     Log::error('Scheduled order verification failed', [
                         'order_id' => $order->id,
                         'exception_type' => get_class($e),
@@ -147,12 +140,7 @@ Artisan::command('orders:check-pending', function (OrderService $orders) {
 
             $lateMetrics['eligible'] = (clone $lateQuery)->count();
 
-            $lateOrders = (clone $lateQuery)
-                ->orderByRaw('CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END ASC')
-                ->orderBy('last_checked_at', 'asc')
-                ->orderBy('id', 'asc')
-                ->limit($lateBatchSize)
-                ->get();
+            $lateOrders = RotatingBatch::select($lateQuery, 'scheduler:orders:late-cursor', $lateBatchSize);
 
             $lateMetrics['selected'] = $lateOrders->count();
 
@@ -173,7 +161,6 @@ Artisan::command('orders:check-pending', function (OrderService $orders) {
                     // checkLatePayment already logged safe account/environment context and updated last_checked_at.
                 } catch (Throwable $e) {
                     $lateMetrics['failed']++;
-                    Order::whereKey($order->id)->update(['last_checked_at' => now()]);
                     Log::error('Scheduled late payment verification failed', [
                         'order_id' => $order->id,
                         'payment_account_id' => $order->payment_account_id,
@@ -246,7 +233,14 @@ Artisan::command('orders:recover-verification-lease {order} {execution} {generat
             return false;
         }
         if ($locked->status !== Order::PENDING) {
-            return false;
+            if (! $locked->canRecoverLatePayment()) {
+                return false;
+            }
+            try {
+                $locked->paymentAccount->assertCompatibleWithOrder($locked);
+            } catch (ValidationException) {
+                return false;
+            }
         }
 
         $sameNode = $locked->verification_node_id !== null
@@ -317,7 +311,7 @@ Artisan::command('orders:recover-verification-lease {order} {execution} {generat
     $this->info('The confirmed-stopped execution lease was cleared. A later check may acquire a new generation.');
 
     return 0;
-})->purpose('Recover an expired pending-order verification lease after its exact owner is confirmed stopped');
+})->purpose('Recover an abandoned verification lease on a pending or still-recoverable expired order');
 
 Artisan::command('app:create-admin {email} {--name=Admin}', function (string $email) {
     $password = $this->secret('Password (min 10 chars)');
@@ -357,7 +351,7 @@ Artisan::command('webhooks:retry {eventId}', function (string $eventId) {
         return 1;
     }
     // Do not clear active dispatcher claims. They recover on their own lease.
-    // Reset dispatch_attempts to 0 so manual retry establishes a fresh generation budget.
+    // Reset only the retry budget. Keep the monotonic publication generation intact.
     $updated = WebhookOutbox::whereKey($event->id)->whereNull('delivered_at')
         ->where(fn ($q) => $q->whereNull('claimed_at')->orWhere('claimed_at', '<=', now()->subSeconds(config('webhooks.claim_seconds'))))
         ->update(['status' => 'pending', 'available_at' => now(), 'claim_token' => null, 'claimed_at' => null, 'dispatch_attempts' => 0, 'last_error' => null]);
