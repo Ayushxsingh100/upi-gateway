@@ -57,7 +57,7 @@ jobs:
         image: '${{ matrix.image }}'
         env:
           MYSQL_ROOT_PASSWORD: ci-disposable-root
-          MYSQL_DATABASE: phase01_ghactions
+          MYSQL_DATABASE: phase01_c0dec0dec0de
           MYSQL_USER: gateway_test
           MYSQL_PASSWORD: ci-disposable-db
         ports:
@@ -72,7 +72,7 @@ jobs:
       DB_CONNECTION: mysql
       DB_HOST: 127.0.0.1
       DB_PORT: '${{ job.services.db.ports[3306] }}'
-      DB_DATABASE: phase01_ghactions
+      DB_DATABASE: phase01_c0dec0dec0de
       DB_USERNAME: gateway_test
       DB_PASSWORD: ci-disposable-db
       QUEUE_CONNECTION: database
@@ -113,7 +113,7 @@ jobs:
           source="$PWD"
           lab="$PWD/.local-snapshot/phase-01/worktree"
           test "$DB_HOST" = 127.0.0.1
-          test "$DB_DATABASE" = phase01_ghactions
+          test "$DB_DATABASE" = phase01_c0dec0dec0de
           cd "$lab"
           offline() {
             php -d allow_url_fopen=0 -d disable_functions=curl_exec,curl_multi_exec,fsockopen,pfsockopen,stream_socket_client,socket_create,socket_connect,gethostbyname,gethostbynamel,dns_get_record,exec,shell_exec,system,passthru,popen,mail "$@"
