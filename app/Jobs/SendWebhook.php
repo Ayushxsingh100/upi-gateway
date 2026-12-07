@@ -8,8 +8,10 @@ use App\Services\WebhookHistoryService;
 use App\Support\SafeUrl;
 use App\Support\WebhookSignature;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -34,19 +36,28 @@ class SendWebhook implements ShouldQueue
 {
     use Queueable;
 
+    public const OUTBOX_JOB_VERSION = 2;
+
     public int $tries = 6;
 
     public ?array $legacySnapshot = null;
 
     public ?string $outboxEventId = null;
 
-    // A default also keeps jobs serialized before generation fencing readable.
     public ?int $publicationGeneration = null;
 
-    public function __construct(public Order $order, public string $event, ?string $outboxEventId = null, ?int $publicationGeneration = null)
-    {
+    public ?int $outboxJobVersion = null;
+
+    public function __construct(
+        public Order $order,
+        public string $event,
+        ?string $outboxEventId = null,
+        ?int $publicationGeneration = null,
+        ?int $outboxJobVersion = null,
+    ) {
         $this->outboxEventId = $outboxEventId;
         $this->publicationGeneration = $publicationGeneration;
+        $this->outboxJobVersion = $outboxJobVersion;
         // Compatibility for direct callers: capture now, never at worker time.
         // Jobs serialized by older application versions have no snapshot and
         // must be drained before upgrade or investigated via failed_jobs.
@@ -71,6 +82,12 @@ class SendWebhook implements ShouldQueue
             return;
         }
 
+        if ($this->job !== null && ! $this->isVersionedOutboxJob()) {
+            $this->fail(new RuntimeException('Legacy outbox job requires queue transition review.'));
+
+            return;
+        }
+
         $lock = Cache::lock('webhook-delivery:'.$this->outboxEventId, (int) config('webhooks.delivery_lock_seconds', 60));
         if (! $lock->get()) {
             $this->release(30);
@@ -78,15 +95,11 @@ class SendWebhook implements ShouldQueue
             return;
         }
         try {
-            $outbox = WebhookOutbox::where('event_id', $this->outboxEventId)->firstOrFail();
-            if ($outbox->delivered_at !== null) {
+            $outbox = $this->currentPublication()->first();
+            if ($outbox === null) {
                 return;
             }
-            if ($this->publicationGeneration !== null && (int) $this->publicationGeneration !== (int) $outbox->dispatch_attempts) {
-                // Stale publication generation replayed from failed_jobs or delayed queue.
-                // Abort before incrementing attempts or sending HTTP.
-                return;
-            }
+
             if ($outbox->order_id !== $this->order->id) {
                 throw new RuntimeException('Webhook event order mismatch.');
             }
@@ -100,8 +113,9 @@ class SendWebhook implements ShouldQueue
                 return;
             }
             $this->event = $outbox->event;
-            $outbox->increment('delivery_attempts');
-            $this->deliver($outbox, $outbox->payload);
+            if ($this->currentPublication()->increment('delivery_attempts') === 1) {
+                $this->deliver($outbox, $outbox->payload);
+            }
         } finally {
             $lock->release();
         }
@@ -109,41 +123,57 @@ class SendWebhook implements ShouldQueue
 
     public function failed(?Throwable $exception): void
     {
-        if ($this->outboxEventId !== null && $this->publicationGeneration !== null) {
-            $maxGenerations = max(1, (int) config('webhooks.max_dispatch_generations', 10));
-            $exhausted = $this->publicationGeneration >= $maxGenerations;
-            $status = $exhausted ? 'blocked' : 'failed';
-            $error = $exhausted ? 'exhausted_generations' : 'delivery_exhausted';
-            $availableAt = $exhausted ? null : now()->addSeconds(config('webhooks.failed_retry_seconds'));
-
-            WebhookOutbox::where('event_id', $this->outboxEventId)->whereNull('delivered_at')
-                ->where('dispatch_attempts', $this->publicationGeneration)
-                ->whereNull('claim_token')->whereNull('claimed_at')
-                ->where('status', 'queued')->update([
-                    'status' => $status, 'last_error' => $error,
-                    'available_at' => $availableAt,
-                ]);
+        if (! $this->isVersionedOutboxJob()) {
+            return;
         }
+
+        DB::transaction(function () {
+            $current = $this->currentPublication()->whereNull('claim_token')->whereNull('claimed_at')
+                ->where('status', 'queued');
+            $event = (clone $current)->lockForUpdate()->first();
+            if ($event === null) {
+                return;
+            }
+
+            $exhausted = $event->dispatch_attempts >= max(1, (int) config('webhooks.max_dispatch_generations', 10));
+            $current->update([
+                'status' => $exhausted ? 'blocked' : 'failed',
+                'last_error' => $exhausted ? 'exhausted_generations' : 'delivery_exhausted',
+                'available_at' => $exhausted ? null : now()->addSeconds(config('webhooks.failed_retry_seconds')),
+            ]);
+        });
+    }
+
+    private function isVersionedOutboxJob(): bool
+    {
+        return $this->outboxEventId !== null && $this->publicationGeneration > 0
+            && $this->outboxJobVersion === self::OUTBOX_JOB_VERSION;
+    }
+
+    private function currentPublication(): Builder
+    {
+        return WebhookOutbox::where('event_id', $this->outboxEventId)->whereNull('delivered_at')
+            ->where('publication_generation', $this->publicationGeneration ?? 0)
+            // Manual retry clears the budget before a new publication takes ownership.
+            ->when($this->publicationGeneration !== null, fn (Builder $query) => $query->where('dispatch_attempts', '>', 0));
     }
 
     private function markDelivered(?WebhookOutbox $outbox): void
     {
         if ($outbox !== null) {
-            WebhookOutbox::whereKey($outbox->id)->whereNull('delivered_at')->update([
+            $this->currentPublication()->update([
                 'status' => 'delivered', 'delivered_at' => now(), 'available_at' => null,
                 'last_error' => null, 'claim_token' => null, 'claimed_at' => null,
             ]);
         }
     }
 
-    private function block(?WebhookOutbox $outbox, string $reason): void
+    private function block(WebhookOutbox $outbox, string $reason): void
     {
-        if ($outbox !== null) {
-            WebhookOutbox::whereKey($outbox->id)->whereNull('delivered_at')->update([
-                'status' => 'blocked', 'last_error' => $reason, 'available_at' => null,
-                'claim_token' => null, 'claimed_at' => null,
-            ]);
-        }
+        $this->currentPublication()->update([
+            'status' => 'blocked', 'last_error' => $reason, 'available_at' => null,
+            'claim_token' => null, 'claimed_at' => null,
+        ]);
     }
 
     private function deliver(?WebhookOutbox $outbox, array $payload): void
@@ -166,14 +196,18 @@ class SendWebhook implements ShouldQueue
         $signingSecret = $sandbox ? $merchant->getSandboxWebhookSigningSecret() : $merchant->getLiveWebhookSigningSecret();
 
         if (! $webhookUrl || ! $signingSecret) {
-            $this->block($outbox, 'configuration_missing');
+            if ($outbox !== null) {
+                $this->block($outbox, 'configuration_missing');
+            }
 
             return;
         }
 
         if ($sandbox && $merchant->webhook_url
             && hash_equals(rtrim($merchant->webhook_url, '/'), rtrim($webhookUrl, '/'))) {
-            $this->block($outbox, 'environment_url_collision');
+            if ($outbox !== null) {
+                $this->block($outbox, 'environment_url_collision');
+            }
 
             return;
         }
@@ -194,7 +228,9 @@ class SendWebhook implements ShouldQueue
                 'attempt' => $this->attempts(),
                 'error_label' => 'blocked_url',
             ]);
-            $this->block($outbox, 'blocked_url');
+            if ($outbox !== null) {
+                $this->block($outbox, 'blocked_url');
+            }
 
             // Return without throwing → queue does NOT retry this job.
             return;
@@ -258,7 +294,7 @@ class SendWebhook implements ShouldQueue
 
         if (! $success) {
             if ($outbox !== null) {
-                WebhookOutbox::whereKey($outbox->id)->whereNull('delivered_at')->update(['last_error' => $errorLabel ?? 'http_'.$code]);
+                $this->currentPublication()->update(['last_error' => $errorLabel ?? 'http_'.$code]);
             }
             throw new RuntimeException(
                 'Webhook delivery failed with '.($code ?? 'no response')

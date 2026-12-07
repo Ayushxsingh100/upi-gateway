@@ -46,11 +46,20 @@ const env = {
 const invoke = (command, args, options = {}) => spawnSync(command, args, {
   cwd: root, env, encoding: 'utf8', windowsHide: true, ...options,
 });
-function step(args) {
-  const result = invoke(php, [...runtime, ...args]);
+function step(args, allowLocalProcesses = false) {
+  // Installer ACL checks and disposable race fixtures can create local processes. Network
+  // transports stay disabled, and the provider/database suite stays process-free.
+  const restrictions = allowLocalProcesses
+    ? ['-d', 'allow_url_fopen=0', '-d', 'disable_functions='+noNetwork.split(',').filter(name => name !== 'proc_open').join(',')]
+    : runtime;
+  const result = invoke(php, [...restrictions, ...args]);
   process.stdout.write(result.stdout ?? '');
   process.stderr.write(result.stderr ?? '');
   if (result.status !== 0) throw new Error('PHP step failed: '+args.join(' '));
+}
+const runConcurrency = process.argv.includes('--concurrency');
+if (runConcurrency && (process.argv.includes('--no-db') || !process.argv.includes('--phase11'))) {
+  throw new Error('--concurrency requires --phase11 and the disposable database.');
 }
 const cases = [join(repo, 'engineering', 'phase-01', 'tests', 'run.php'), root];
 if (process.argv.includes('--phase11')) cases.push('--phase11');
@@ -119,8 +128,17 @@ try {
   step(['artisan', 'migrate', '--force', '--no-interaction']);
   step(['artisan', 'route:list', '--except-vendor']);
   step(['artisan', 'schedule:list']);
-  step([join(repo, 'engineering', 'phase-01', 'tests', 'smoke.php'), root]);
+  step([join(repo, 'engineering', 'phase-01', 'tests', 'smoke.php'), root], true);
   step([...cases, '--mysql']);
+  if (process.argv.includes('--phase21')) {
+    step([join(repo, 'engineering', 'phase-01', 'tests', 'installer-hardening.php'), root], true);
+  }
+  if (runConcurrency) {
+    env.PHASE3_DISPOSABLE_DB_CONFIRM = '1';
+    for (const fixture of ['idempotency', 'webhook', 'rotation', 'write-limit']) {
+      step([join(root, 'engineering', 'phase-01.1', 'concurrency', fixture + '.php'), root], true);
+    }
+  }
 } finally {
   if (created) {
     const cleanup = invoke(mysql, localMysql, { input: "DROP DATABASE "+dbName+"; DROP USER '"+dbUser+"'@'localhost';" });

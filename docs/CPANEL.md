@@ -1,278 +1,28 @@
-# cPanel shared-hosting installation
+# cPanel and shared PHP hosting
 
-This guide explains how to prepare cPanel and complete setup directly in your browser. You do **not** need SSH, Composer, Node.js, or npm on the hosting server; the distribution package includes all production PHP dependencies in `vendor/` and pre-built frontend assets in `public/build/`.
+The Linux/POSIX standalone wizard can run from a browser and an authenticated hosting File Manager when the plan allows the private installation layout. SSH, root access, a cPanel Terminal, and PHP process execution are unnecessary for the browser setup on POSIX. The managed host must still support the prerequisites below. Keep production releases and live payments on hold.
 
-The installer writes `ALLOW_REGISTRATION=false`. To intentionally allow public merchant signup later, an administrator can edit the private `.env` file in cPanel File Manager to `ALLOW_REGISTRATION=true`. If Laravel configuration has been cached, refresh that cache using the hosting PHP CLI (`php artisan config:cache`) or ask the host to do so. Set the value back to `false` to close signup. Existing merchant login and administrator merchant controls work while public signup is closed.
+## 1. Confirm hosting capabilities
 
----
+- Ask the host which account owns and runs web PHP. A per-account worker that runs as your cPanel user is the simplest fit. If the worker has a different identity, ask the host to configure ownership and provide a private operator retrieval method. Changing the mode in File Manager cannot change the owner.
+- Check MultiPHP Manager and the active web PHP handler against the [PHP and permission checklist](BROWSER-INSTALLATION.md#before-first-web-access). Ask the host to enable any missing extensions and confirm private file sessions, PHP's ability to select and use the private session directory, local filesystem locking, and permission changes.
+- Ensure working HTTPS and confirm what the host logs or exports. If a proxy terminates TLS, ask the host to confirm the trusted origin and forwarded-header settings before setup. See [deployment layouts](DEPLOYMENT.md).
+- Ask the host whether the domain can map to the application's `public/` directory. On an Apache plan with no public-only mapping, have the host confirm that the shipped root and public `.htaccess` files are active and that overrides permit their rewrite, `Options`, and `DirectorySlash` directives. Validate the actual static-serving path. A fixed unrestricted document root, shared PHP worker across unrelated accounts, or lack of private File Manager access makes the plan unsuitable unless the host can correct it.
 
-## Requirements
+## 2. Upload and restrict access
 
-- **PHP Version**: PHP 8.2 or higher (8.2, 8.3, 8.4).
-- **Database**: MySQL 8.x or MariaDB 10.x/11.x with `ALL PRIVILEGES`.
-- **PHP Extensions**:
-  - `pdo` & `pdo_mysql` (required for database connectivity)
-  - `openssl` (required for AES encryption and secure keys)
-  - `mbstring` (multibyte string handling)
-  - `tokenizer` (PHP code parser)
-  - `json` (JSON payload encode/decode)
-  - `curl` (HTTP requests to payment providers)
-  - `fileinfo` (MIME-type detection)
-  - `xml` (XML parsing for providers)
-  - `ctype` (character classification)
-  - `bcmath` (precision decimal arithmetic)
-- **PHP Features**:
-  - `session` (PHP native session support enabled)
-- **Pre-compiled Assets**:
-  - `public/build/manifest.json` (bundled in all production releases and GitHub ZIP downloads)
-- **Writable Paths**:
-  - `storage/` (including `app/`, `framework/cache/`, `framework/sessions/`, `framework/views/`, `logs/`)
-  - `bootstrap/cache/`
-  - Application root (during installation only, to create `.env`)
-- **Web Server**: Apache or LiteSpeed with `mod_rewrite` enabled.
+1. In File Manager, enable display of hidden files. Extract a reviewed bundle containing `vendor/autoload.php`, the built assets and the shipped hidden files into a dedicated application directory, preferably outside `public_html`. Keep the archive outside the web root and remove it after extraction.
+2. In Domains, set the dedicated domain or subdomain's document root to the application's `public/` directory. For a URL prefix, use a provider-configured public-only mapping or the verified Apache layout described in [deployment layouts](DEPLOYMENT.md).
+3. Verify that the account running web PHP owns the setup paths. In File Manager choose **Change Permissions** for `storage/` and `storage/framework/sessions/`, and give read, write and execute to the owner only (`0700`). Keep the application root and other setup parents free of group/other writes. Existing private setup files and `.env` require owner-only read/write (`0600`). Check PHP can write the required runtime and cache paths.
+4. Verify routing, assets, and private-file denial with harmless canaries before entering credentials. Apache with both layouts was exercised in a controlled lab. Managed cPanel and LiteSpeed require host-specific verification.
 
----
+## 3. Create the schema and authorize setup
 
-## Step 1 — Prepare hosting in cPanel
+1. In the cPanel database interface, create a dedicated database and a database user with a generated password. Assign that user the migration privileges for this schema, and record the complete cPanel-prefixed names and local endpoint.
+2. Open the installation URL over HTTPS. In a separate authenticated cPanel tab, use File Manager to **View** `storage/installer-setup-token` inside the private application directory. Copy the code before the first colon into the wizard's authorization field. Follow the [browser installation guide](BROWSER-INSTALLATION.md#standalone-wizard) for code expiry, recovery, migrations, first administrator creation, and the lock check.
+3. Use the final login link. Keep the installed marker and private configuration in place. Public merchant registration starts closed. If you intentionally enable it later with `ALLOW_REGISTRATION=true`, refresh any cached Laravel configuration using the host's PHP CLI or ask the host to do so.
 
-1. **PHP Version**: Open **MultiPHP Manager** or **Select PHP Version** in cPanel. Select **PHP 8.2** or higher.
-2. **PHP Extensions**: In **Select PHP Version > Extensions**, confirm that `pdo_mysql`, `openssl`, `mbstring`, `curl`, `fileinfo`, `xml`, `ctype`, and `bcmath` are enabled.
-3. **SSL Certificate**: Ensure **AutoSSL** or Let's Encrypt has issued an SSL certificate for your domain so you can run the installer over HTTPS.
-
-If the host terminates HTTPS at a reverse proxy, ask for the IP address or CIDR range of the proxy that connects directly to PHP. Set `TRUSTED_PROXIES` to only those addresses in the private `.env` file; leave it empty when PHP receives the request directly. Never set it to `*` or trust a client-supplied forwarded header. Keep `APP_URL` on the public HTTPS domain. If Cloudflare is used, restrict origin access to Cloudflare and maintain its published proxy IP ranges. After installation, verify the real client IP and the `Strict-Transport-Security` header on an HTTPS response.
-
----
-
-## Step 2 — Upload application
-
-### Obtaining the production package
-
-You can obtain the ready-to-install package using any of the following methods:
-
-#### Option A: GitHub Direct 1-Click Download (Recommended for Beginners)
-The `main` branch is configured as a complete distribution containing pre-bundled `vendor/` production dependencies and compiled frontend assets in `public/build/`. Development tools, internal scripts, and test suites are automatically excluded via `.gitattributes`.
-
-1. Download directly from GitHub:
-   - Click the green **Code** button on GitHub and choose **Download ZIP**, or use the direct link: [**Download `main.zip`**](https://github.com/mynkdev-21/upi-gateway/archive/refs/heads/main.zip).
-2. Note on extraction: GitHub's native ZIP places files inside a top-level `upi-gateway-main/` folder. When you extract it in File Manager, open `upi-gateway-main/`, select all files, and click **Move** to move them into your target application or website root directory.
-
-#### Option B: Standalone Production Release Package (With SHA-256)
-Every push to `main` automatically builds, tests, and publishes a verified, flat production package to the rolling GitHub Release:
-
-1. Download the latest production package directly:
-   - **Direct ZIP**: [**Download `upi-gateway-production.zip`**](https://github.com/mynkdev-21/upi-gateway/releases/download/latest-main/upi-gateway-production.zip)
-   - **Checksum**: [**`upi-gateway-production.zip.sha256`**](https://github.com/mynkdev-21/upi-gateway/releases/download/latest-main/upi-gateway-production.zip.sha256)
-2. (Optional) Verify package integrity:
-   ```bash
-   sha256sum -c upi-gateway-production.zip.sha256
-   # Or on macOS:
-   shasum -a 256 -c upi-gateway-production.zip.sha256
-   ```
-3. Note on extraction: This package is completely flat and extracts directly into your target directory without an extra nested folder.
-
-#### Option C: Download via GitHub Actions Artifacts
-You can also download build artifacts from any individual GitHub Actions run:
-1. Open the repository on GitHub and navigate to the **Actions** tab &rarr; [Build Production Package](https://github.com/mynkdev-21/upi-gateway/actions/workflows/build-package.yml).
-2. Select the latest completed run on `main`.
-3. Scroll to the **Artifacts** section at the bottom and click `upi-gateway-main-<commit>` to download.
-4. Extract the downloaded artifact bundle on your computer to reveal the inner `upi-gateway-production.zip`.
-
-#### Option D: Build locally from source
-If you have Git, PHP 8.2+, Composer, and Node.js installed on your machine:
-```bash
-./scripts/build-release.sh production HEAD releases
-```
-
-### Control Panel Deployment Configurations
-
-#### 1. cPanel (Apache & LiteSpeed)
-
-- **Dedicated Domain or Subdomain:**
-  - Create or select the domain/subdomain in cPanel **Domains**.
-  - Set the **Document Root** directly to the `public/` directory (e.g. `/home/ACCOUNT/upi-gateway/public` or `/home/ACCOUNT/public_html/public`).
-  - Upload the production package ZIP, extract it into the project folder, and ensure `storage/` and `bootstrap/cache/` are writable (`775`).
-- **Subdirectory Deployment (e.g., `https://example.com/payment`):**
-  - Extract the application package directly into the desired subdirectory (e.g. `public_html/payment`).
-  - The application's root `.htaccess` handles routing automatically:
-    - Rewrites non-static requests to `public/index.php` without causing infinite rewrite loops (`RewriteCond %{REQUEST_URI} !(^|/)public/ [NC]`).
-    - Strictly forbids direct HTTP access to internal folders (`app`, `bootstrap`, `config`, `database`, `resources`, `routes`, `storage`, `vendor`, `tests`, `scripts`, `docs`) and `.env`.
-    - No manual Apache configuration edits are required.
-
-#### 2. aaPanel / Baota (Nginx)
-
-- **Dedicated Website:**
-  - In aaPanel **File Manager**, navigate to your website root (e.g. `/www/wwwroot/yourdomain.com`).
-  - Upload the package ZIP and click **Uncompress**. Move files out of `upi-gateway-main/` directly into the website root if needed.
-  - In aaPanel **Website** &rarr; Click your domain &rarr; **Site directory**:
-    - Set **Site directory** to `/www/wwwroot/yourdomain.com`.
-    - Set **Running directory** to `/public` and click **Save**. *(MANDATORY FOR SECURITY)*
-  - In **URL rewrite**, select `laravel5` and click **Save**.
-- **Subdirectory Under Existing Website (e.g., `/repotest/`):**
-  - If deploying UPI Gateway inside a subdirectory of an existing aaPanel website where the main domain's document root cannot be changed:
-  - Configure a public-only mount using the installer-generated configuration described in [Domains, subdomains and subdirectories](DEPLOYMENT.md). Keep the main website's root unchanged. The installer asks for the PHP-FPM address from the active panel PHP handler rather than guessing it.
-  - Back up the active domain configuration, validate it through the panel before reloading, and run the browser routing/assets/private-file checks. Do not enter database credentials while private files remain publicly reachable.
-
-#### 3. CyberPanel (OpenLiteSpeed)
-
-- **Native `.htaccess` Support:**
-  - Enable rewrite rules and automatic `.htaccess` loading in the virtual host/context. Verify the clean routes using the installer's browser checks; do not assume uploaded rules are already active.
-  - After extracting the package, use CyberPanel &rarr; **Websites** &rarr; **Manage** &rarr; **vHost Conf** and the panel's reload controls. For subdirectories, map a context only to the application's `public` directory as described in [deployment modes](DEPLOYMENT.md).
-  - For dedicated domains, set the Virtual Host's `docRoot` to `$VH_ROOT/public_html/public`.
-
-#### 4. Plesk & DirectAdmin
-
-- **Apache with Nginx Reverse Proxy:**
-  - Configure the public-only mount in both serving layers as needed. Apache `.htaccess` does not protect files served directly by Nginx.
-  - Verify virtual routes, static assets and private-file protection with the browser checks before entering database credentials.
-- **Nginx Standalone Mode:**
-  - Use the installer-generated public-only Nginx configuration in a panel field that accepts locations, or ask the hosting provider to apply it. See [deployment modes and PHP-handler requirements](DEPLOYMENT.md).
-
-### Dedicated application directory (cPanel / aaPanel)
-1. **cPanel**:
-   - In cPanel **File Manager**, create a directory outside `public_html`, e.g., `/home/ACCOUNT/upi-gateway`.
-   - Upload the downloaded ZIP (`main.zip` or `upi-gateway-production.zip`) and extract it directly into that directory. If using `main.zip`, move the contents out of the extracted `upi-gateway-main/` subfolder into the application directory.
-   - Set your domain's Document Root to `/home/ACCOUNT/upi-gateway/public` in **Domains** or **Subdomains**.
-2. **aaPanel / Baota (Nginx)**:
-   - In aaPanel **File Manager**, navigate to your website root (e.g. `/www/wwwroot/yourdomain.com`).
-   - Upload the downloaded ZIP and click **Uncompress**. If using `main.zip`, move the contents out of `upi-gateway-main/` directly into the website root. Ensure all files reside in the website root (do not keep them inside a subfolder).
-   - In aaPanel **Website** &rarr; Click your domain &rarr; **Site directory**:
-     - Set **Site directory** to your application folder.
-     - Set **Running directory** to `/public` and click **Save**. *(MANDATORY FOR SECURITY)*
-   - In **URL rewrite**, select `laravel5` and click **Save**.
-   - In aaPanel **App Store** &rarr; **PHP (8.2 / 8.3 / 8.4)** &rarr; **Install extensions**: Ensure `fileinfo`, `pdo_mysql`, and `bcmath` are installed.
-3. Set directory permissions on `storage/` and `bootstrap/cache/` to `775` (or writable by the web server user). Never leave `777` permanently.
-
-> [!CAUTION]
-> **Critical Nginx / aaPanel Security Notice:**
-> Unlike Apache and LiteSpeed, **Nginx completely ignores `.htaccess` rewrite and deny rules**. The root `index.php` forwarder exists solely for convenience in Apache environments; **it does NOT protect sensitive files from public download under Nginx**.
-> You **MUST** set the aaPanel **Running directory** to `/public`. If the document root is pointed to the project root on Nginx, attackers can download your `.env` credentials, database passwords, API secrets, and application logs directly over HTTP.
->
-> As an additional layer of defense-in-depth, you can add the following rules to your Nginx site configuration in aaPanel (**Website** &rarr; Click domain &rarr; **Config**):
-> ```nginx
-> # Strictly deny direct public HTTP access to sensitive files and directories
-> location ~ /\.(env|git|ht) {
->     deny all;
->     return 404;
-> }
->
-> location ~ ^/(app|bootstrap|config|database|resources|routes|storage|vendor)/ {
->     deny all;
->     return 404;
-> }
->
-> location ~ ^/(artisan|composer\.(json|lock)|package(-lock)?\.(json|lock)|phpunit\.xml) {
->     deny all;
->     return 404;
-> }
-> ```
-
-If your hosting plan cannot point the domain's document root at `public/`, ask the host to configure that mapping before installing. Keep application source, dependencies, `.env`, and storage outside the public web root.
-
----
-
-## Step 3 — Create MySQL database in cPanel
-
-1. In cPanel, click **MySQL Database Wizard** (or **MySQL Databases**).
-2. Create a new database, e.g., `acme_upigateway`.
-3. Create a new database user, e.g., `acme_dbuser`, with a strong generated password.
-4. Add the user to the database, select **ALL PRIVILEGES**, and click **Make Changes**.
-5. Note down:
-   - Database Name (e.g. `acme_upigateway`)
-   - Database Username (e.g. `acme_dbuser`)
-   - Database Password
-   - Database Host (`127.0.0.1` or `localhost` on most cPanel hosts)
-   - Database Port (`3306`)
-
----
-
-## Step 4 — Open the Browser Installation Wizard
-
-Navigate to `https://yourdomain.com/install` or `https://yourdomain.com/install.php` in your browser. With the document root pointed at `public/`, the latter uses `public/install.php`.
-
-The browser installation wizard is passwordless, secure, and beginner-friendly. On first access, simply inspect the system requirements check and click **Continue to Database Setup**. The database setup screen requires your standard MySQL credentials created in Step 3. For security on shared hosting, database connections must be local (`127.0.0.1` or `localhost`), and arbitrary visitors cannot claim the installation without valid MySQL credentials. Once setup completes, the installer is permanently locked.
-
-The wizard runs through 5 automated steps:
-
-### 1. Requirements Check
-The installer inspects PHP version, all 11 required extensions, and writable storage paths. If any check fails, resolve it in cPanel and click refresh.
-
-### 2. Database & Application Configuration
-Enter:
-- **Application Name**: e.g., `Acme UPI Gateway`
-- **Application URL**: `https://yourdomain.com` (must match your actual HTTPS domain)
-- **Database Host & Port**: `127.0.0.1` and `3306`
-- **Database Name & User**: Full prefixed values from Step 3
-- **Database Password**: Database user password
-Click **Test Connection & Save Configuration**. The installer validates the connection via PDO and atomically writes `.env` with a cryptographically secure 256-bit `APP_KEY` and production defaults (`APP_ENV=production`, `APP_DEBUG=false`, `LOG_LEVEL=error`, `SESSION_SECURE_COOKIE=true`).
-
-### 3. Run Database Migrations
-Click **Run Database Migrations Now**. The installer runs migrations in-process via Laravel's Migrator and verifies all required core tables exist without requiring SSH or `proc_open`.
-
-### 4. Create Primary Administrator Account
-Enter your Full Name, Email, and Password (min 10 characters). This creates the master administrator dashboard login and inserts a database lock in `installation_guards`.
-
-### 5. Installation Complete & Permanent Lock
-The installer creates the `storage/installed` marker (`chmod 0600`). Later visits to `install.php` return `403 Forbidden`; the Laravel `/install` route redirects to the home page. Neither permits re-entry.
-
----
-
-## Step 5 — Configure cPanel Cron Jobs
-
-The application requires two one-minute cron jobs in cPanel **Cron Jobs** to process webhooks and payment verifications without SSH or daemon supervisor processes:
-
-### 1. Scheduler Cron (Every minute: `* * * * *`)
-```cron
-* * * * * cd /home/ACCOUNT/upi-gateway && /usr/local/bin/php artisan schedule:run >> /home/ACCOUNT/upi-gateway/storage/logs/scheduler.log 2>&1
-```
-*Purpose*: Dispatches pending webhook outbox events, checks pending order provider statuses, expires unpaid orders, and recovers late payments.
-
-### 2. Queue Worker Cron (Every minute: `* * * * *`)
-```cron
-* * * * * cd /home/ACCOUNT/upi-gateway && /usr/local/bin/php artisan queue:work database --queue=default --stop-when-empty --max-time=50 --tries=6 --timeout=60 --memory=128 --sleep=3 >> /home/ACCOUNT/upi-gateway/storage/logs/queue.log 2>&1
-```
-*Purpose*: Executes queued webhook delivery jobs to merchant webhook endpoints with backoff retries.
-
-> [!TIP]
-> Find your exact cPanel PHP CLI binary path using `command -v php` in cPanel Terminal or ask your host (often `/opt/cpanel/ea-php82/root/usr/bin/php` or `/usr/local/bin/php`).
-
----
-
-## Real cPanel Hosting Verification Checklist
-
-Use this checklist to verify a live deployment on real cPanel shared hosting:
-
-- [ ] **1. Hosting Environment**:
-  - PHP version is 8.2 or higher in MultiPHP Manager.
-  - PDO MySQL, OpenSSL, cURL, Mbstring, Fileinfo, and BCMath are enabled in PHP Extensions.
-  - SSL certificate is active (HTTPS green padlock).
-- [ ] **2. File Placement & Permissions**:
-  - `vendor/` and `public/build/` are present directly in the application folder.
-  - `storage/` and `bootstrap/cache/` permissions are `775` (writable by PHP).
-  - Root and public `.htaccess` files are present.
-- [ ] **3. Security Gate Verification**:
-  - Attempt accessing `https://yourdomain.com/.env` in browser &rarr; verifies HTTP 403 Forbidden.
-  - Attempt accessing `https://yourdomain.com/storage/logs/laravel.log` &rarr; verifies HTTP 403 Forbidden.
-- [ ] **4. Browser Wizard Execution**:
-  - Open `https://yourdomain.com/install.php`.
-  - Verify all requirement badges show green **Pass**.
-  - Submit database credentials and confirm `.env` generation.
-  - Execute migrations and verify success.
-  - Create admin account and proceed to `/login`.
-- [ ] **5. Re-entry Lock Verification**:
-  - Re-open `https://yourdomain.com/install.php` &rarr; verifies HTTP 403 Forbidden "Application Already Installed".
-  - Re-open `https://yourdomain.com/install` &rarr; verifies redirect to `/` after a completed Laravel installation.
-- [ ] **6. Dashboard & Payment Flow**:
-  - Log in with administrator credentials.
-  - Configure a merchant UPI payment account (Paytm Business / PG).
-  - Create a test order and verify QR code and intent links render.
-- [ ] **7. Background Tasks**:
-  - Add both Cron Jobs in cPanel Cron Jobs interface.
-  - Verify `storage/logs/scheduler.log` records execution entries every minute.
-  - Verify webhook outbox deliveries record successful HTTP responses.
-
-## Step 5 — Installation complete
-
-Choose **Go to Login** and sign in at `/login`. The installation marker locks the wizard after success. Do not delete or bypass it; it protects the existing database and administrator.
+Browser setup and ongoing operations have different hosting requirements. For later operation the plan also needs to support the scheduler and queue worker. Confirm the PHP CLI binary, cron cadence, and process limits with the hosting provider.
 
 ## Queue worker and scheduler
 
@@ -324,7 +74,7 @@ The scheduled `orders:check-pending` command operates with independent, bounded 
 - **Phase 1 (Pending Verification)**: Checks up to `GATEWAY_PENDING_VERIFICATION_BATCH_SIZE` (default: 100, clamped 1–1000) due pending orders per cycle.
 - **Phase 2 (Late-Payment Recovery)**: Independently checks up to `GATEWAY_LATE_PAYMENT_BATCH_SIZE` (default: 100, clamped 1–1000) due expired orders per cycle, with a 300-second recheck interval (`GATEWAY_LATE_PAYMENT_CHECK_INTERVAL_SECONDS`, min 120s) and a configurable recovery window (`GATEWAY_LATE_PAYMENT_GRACE_HOURS`, default 24h) measured from `expires_at`.
 
-Both phases are isolated with dedicated error boundaries so pending exceptions or a large backlog of pending orders cannot starve late-payment recovery. Orders are selected fairly via round-robin ordering (`last_checked_at ASC NULLS FIRST, id ASC`), rotating failing or checked orders to the back of the queue. Distributed command locking (`GATEWAY_SCHEDULER_LOCK_SECONDS=300`) prevents concurrent direct CLI or cPanel cron executions from colliding. Keep `CACHE_STORE=database` and the migrated `cache_locks` table available. See [late-payment recovery configuration and limits](INSTALLATION.md#payments-received-after-expiry). No automatic recovery is promised after the configured deadline.
+Both phases are isolated with dedicated error boundaries so pending exceptions or a large backlog of pending orders cannot starve late-payment recovery. Orders are selected fairly via round-robin ordering (`last_checked_at ASC NULLS FIRST, id ASC`), rotating failing or checked orders to the back of the queue. Distributed command locking (`GATEWAY_SCHEDULER_LOCK_SECONDS=300`) prevents concurrent direct CLI or cPanel cron executions from colliding. Keep `CACHE_STORE=database` and the migrated `cache_locks` table available. No automatic recovery is promised after the configured deadline.
 
 ### Add the database queue cron
 
@@ -442,6 +192,8 @@ If upgrading an existing cPanel installation that had `SESSION_ENCRYPT=false`:
 5. All newly written sessions are encrypted at rest immediately.
 
 ### Key Rotation (`APP_PREVIOUS_KEYS`)
+
+Before retiring a previous key, follow the [credential key guide](CREDENTIAL-KEYS.md). Ask the host to run the CLI verification if your account has no terminal.
 If you need to rotate `APP_KEY` due to key compromise or periodic security rotation:
 1. Run `php artisan key:generate --show` in Terminal (or SSH) to generate a new key.
 2. In `.env`, assign the old key to `APP_PREVIOUS_KEYS` and the new key to `APP_KEY`:
@@ -450,13 +202,13 @@ If you need to rotate `APP_KEY` due to key compromise or periodic security rotat
    APP_PREVIOUS_KEYS=base64:OLD_KEY...
    ```
 3. Run `php artisan config:cache`.
-4. Active sessions decrypt seamlessly via `APP_PREVIOUS_KEYS` and are rewritten under `APP_KEY`. After 2 hours (`SESSION_LIFETIME=120`), you can safely remove `APP_PREVIOUS_KEYS`.
+4. Active sessions decrypt seamlessly via `APP_PREVIOUS_KEYS` and are rewritten under `APP_KEY`. Retire a previous key only after verifying that all sensitive data encrypted with it has been migrated or can be recovered. Session expiry alone does not cover encrypted merchant and provider records.
 
 ### Multi-Server / Cluster Consistency
 If you distribute traffic across multiple cPanel or VPS nodes sharing a central MySQL database, all servers must have the identical `APP_KEY` and cipher configuration.
 
 ## Security after installation
 
-Use HTTPS, keep `APP_DEBUG=false`, never share `.env` or database/API credentials, and keep `storage/` and `bootstrap/cache/` writable only as required. Do not use `777` permanently. Update PHP, MySQL, dependencies, and the OS. Back up MySQL before migrations. Configure a queue worker for queued webhook delivery and cPanel Cron for `php artisan schedule:run` every minute.
+Use HTTPS, keep `APP_DEBUG=false`, keep credentials private, and preserve the owner-only installation permissions described in the [browser installation guide](BROWSER-INSTALLATION.md). Update PHP, MySQL, dependencies, and the OS. Back up MySQL before migrations. Configure a queue worker for queued webhook delivery and cPanel Cron for `php artisan schedule:run` every minute.
 
-See [INSTALLATION.md](INSTALLATION.md) for the common wizard flow and screenshots.
+See [BROWSER-INSTALLATION.md](BROWSER-INSTALLATION.md) for the common wizard flow and screenshots.

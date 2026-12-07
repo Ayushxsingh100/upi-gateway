@@ -6,30 +6,18 @@ use App\Http\Controllers\Controller;
 use App\Models\AdminAuditLog;
 use App\Models\Order;
 use App\Models\User;
-use App\Services\OrderService;
 use App\Services\WebhookHistoryService;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 
 class AdminController extends Controller
 {
-    public function manualPaymentOverride(Request $request, Order $order, OrderService $orders)
+    public function manualPaymentOverride(Request $request, Order $order): never
     {
-        $this->authorize('manual-payment-override');
+        Gate::forUser($request->user())->authorize('manual-payment-override');
 
-        $data = $request->validate([
-            'amount' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
-            'verification_reference' => ['required', 'string', 'max:80', 'regex:/^[A-Za-z0-9_\-]{6,80}$/'],
-            'reason' => ['required', 'string', 'min:20', 'max:500'],
-        ]);
-
-        if (number_format((float) $data['amount'], 2, '.', '') !== number_format((float) $order->amount, 2, '.', '')) {
-            throw ValidationException::withMessages(['amount' => 'The confirmed amount must match the order amount exactly.']);
-        }
-
-        $orders->adminOverridePaid($order, $request->user(), strtoupper($data['verification_reference']), $data['reason'], (string) $request->ip(), (string) $data['amount']);
-
-        return back()->with('status', 'Administrator payment override recorded and audited.');
+        abort(403, 'Administrative payment override is unavailable.');
     }
 
     public function merchants()
@@ -50,21 +38,25 @@ class AdminController extends Controller
 
     public function toggleMerchant(Request $request, User $user)
     {
-        abort_if($user->isAdmin(), 403);
+        $merchant = DB::transaction(function () use ($request, $user): User {
+            $merchant = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            abort_if($merchant->isAdmin(), 403);
 
-        $user->update(['is_active' => ! $user->is_active]);
+            $merchant->update(['is_active' => ! $merchant->is_active]);
 
-        // Audit log
-        AdminAuditLog::create([
-            'admin_id' => $request->user()->id,
-            'action' => $user->is_active ? 'merchant_enabled' : 'merchant_disabled',
-            'subject_type' => 'user',
-            'subject_id' => $user->id,
-            'meta' => ['email' => $user->email],
-            'ip' => $request->ip(),
-        ]);
+            AdminAuditLog::create([
+                'admin_id' => $request->user()->id,
+                'action' => $merchant->is_active ? 'merchant_enabled' : 'merchant_disabled',
+                'subject_type' => 'user',
+                'subject_id' => $merchant->id,
+                'meta' => ['email' => $merchant->email],
+                'ip' => $request->ip(),
+            ]);
 
-        return back()->with('status', "{$user->displayName()} ".($user->is_active ? 'enabled.' : 'disabled.'));
+            return $merchant;
+        });
+
+        return back()->with('status', "{$merchant->displayName()} ".($merchant->is_active ? 'enabled.' : 'disabled.'));
     }
 
     public function orders(Request $request)
@@ -94,10 +86,11 @@ class AdminController extends Controller
         ]);
 
         $order->load('paymentAccount', 'user');
-        $order->setRelation('webhookLogs', app(WebhookHistoryService::class)->getAllLogsForOrder($order));
+        $webhookHistory = app(WebhookHistoryService::class)->paginateDeliverySummary($order, $request->integer('webhooks_page', 1));
 
         return view('orders.show', [
             'order' => $order,
+            'webhookHistory' => $webhookHistory,
             'readOnly' => true,
         ]);
     }

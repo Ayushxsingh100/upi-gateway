@@ -6,6 +6,8 @@ use App\Models\Order;
 use App\Services\OrderService;
 use App\Services\WebhookHistoryService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Validator;
 
 class OrderController extends Controller
 {
@@ -14,24 +16,67 @@ class OrderController extends Controller
     public function index(Request $request)
     {
         $environment = $request->query('environment') === Order::SANDBOX ? Order::SANDBOX : Order::LIVE;
-        $query = $request->user()->orders()->where('environment', $environment)->with('paymentAccount')->latest();
+        $query = $request->user()->orders()->where('environment', $environment)->with('paymentAccount')->latest()->orderByDesc('id');
 
-        if ($status = $request->query('status')) {
+        $status = $request->query('status');
+        $status = is_string($status) ? $status : '';
+        $search = $request->query('q');
+        $search = is_string($search) ? $search : '';
+
+        if ($status !== '') {
             $query->where('status', $status);
         }
 
-        if ($search = $request->query('q')) {
+        if ($search !== '') {
             $query->where(fn ($q) => $q->where('order_no', $search)
                 ->orWhere('client_order_id', $search)
                 ->orWhere('utr', $search));
         }
+
+        $dates = [
+            'date_from' => $request->query('date_from'),
+            'date_to' => $request->query('date_to'),
+        ];
+        $validator = Validator::make($dates, [
+            'date_from' => ['nullable', 'date_format:Y-m-d'],
+            'date_to' => ['nullable', 'date_format:Y-m-d'],
+        ]);
+        $dateError = $validator->errors()->first();
+        $from = '';
+        $to = '';
+        if ($dateError === '') {
+            $from = $dates['date_from'] ?? '';
+            $to = $dates['date_to'] ?? '';
+            if ($from !== '' && $to !== '' && $from > $to) {
+                $dateError = 'The end date must be on or after the start date.';
+            }
+        }
+
+        if ($dateError !== '') {
+            $query->whereRaw('1 = 0');
+        } else {
+            if ($from !== '') {
+                $query->where('created_at', '>=', Carbon::createFromFormat('!Y-m-d', $from));
+            }
+            if ($to !== '') {
+                $query->where('created_at', '<', Carbon::createFromFormat('!Y-m-d', $to)->addDay());
+            }
+        }
+        $filters = array_filter(
+            ['environment' => $environment, 'status' => $status, 'q' => $search, 'date_from' => $from, 'date_to' => $to],
+            fn (string $value) => $value !== ''
+        );
 
         $counts = $request->user()->orders()
             ->where('environment', $environment)
             ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
 
         return view('orders.index', [
-            'orders' => $query->paginate(20)->withQueryString(),
+            'orders' => $query->paginate(20)->appends($filters),
+            'filters' => $filters,
+            'dateError' => $dateError,
+            'status' => $status,
+            'search' => $search,
             'counts' => $counts,
             'environment' => $environment,
         ]);
@@ -50,7 +95,7 @@ class OrderController extends Controller
     public function store(Request $request)
     {
         $data = $request->validate([
-            'amount' => ['required', 'numeric', 'min:1', 'max:100000'],
+            'amount' => ['required', 'numeric', 'min:1', 'max:100000', 'decimal:0,2'],
             'payment_account_id' => ['nullable', 'integer'],
             'customer_name' => ['nullable', 'string', 'max:100'],
             'customer_mobile' => ['nullable', 'string', 'max:20'],
@@ -69,10 +114,11 @@ class OrderController extends Controller
         $this->authorizeView($request, $order);
 
         $order->load('paymentAccount');
-        $order->setRelation('webhookLogs', app(WebhookHistoryService::class)->getAllLogsForOrder($order));
+        $webhookHistory = app(WebhookHistoryService::class)->paginateDeliverySummary($order, $request->integer('webhooks_page', 1));
 
         return view('orders.show', [
             'order' => $order,
+            'webhookHistory' => $webhookHistory,
             'readOnly' => ($request->user()->isAdmin() && $order->user_id !== $request->user()->id)
                 || $order->environment === Order::SANDBOX,
         ]);

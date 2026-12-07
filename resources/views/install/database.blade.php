@@ -4,8 +4,20 @@
 @section('content')
 <p class="installer-kicker">Step 2 · Database</p>
 <h1 class="mt-2 text-2xl font-bold text-slate-950 sm:text-3xl">Connect your database</h1>
+@unless ($setupAuthorized)
+    <p class="mt-2 text-sm leading-6 text-slate-500">If you already saved your database settings, authorize setup again to continue to migrations.</p>
+    <form method="POST" action="{{ route('install.authorize') }}" class="mt-6 space-y-5">
+        @csrf
+        <p>Read the code before the first colon in <code>storage/installer-setup-token</code> using your server shell or private hosting file manager.</p>
+        <label for="setup_token" class="label">Operator code</label>
+        <input id="setup_token" name="setup_token" type="password" autocomplete="off" class="input" required>
+        @error('setup_token')
+            <p role="alert">{{ $message }}</p>
+        @enderror
+        <button type="submit" class="btn btn-primary">Authorize setup</button>
+    </form>
+@else
 <p class="mt-2 text-sm leading-6 text-slate-500">Enter the MySQL credentials provided by your hosting provider.</p>
-
 <form method="POST" action="{{ route('install.database.save') }}" class="mt-6 space-y-5">
     @csrf
 
@@ -48,7 +60,7 @@
             </div>
             <div>
                 <label class="label">Password</label>
-                <input type="password" name="db_password" value="{{ old('db_password') }}" class="input">
+                <input type="password" name="db_password" autocomplete="new-password" class="input">
             </div>
         </div>
     </div>
@@ -63,4 +75,5 @@
         Test connection and continue <x-icon name="arrow-right" class="w-4 h-4" />
     </button>
 </form>
+@endunless
 @endsection

@@ -132,7 +132,7 @@
         </div>
 
         <x-input name="daily_limit" label="Daily limit (₹)" type="number" min="1" step="1" value="100000"
-            help="Max amount this account accepts per day. Once reached, new orders rotate to your other accounts. Leave empty for no limit." />
+            help="Daily allocation budget for new orders. A verified payment can still be recorded after this budget is exhausted. Leave empty for no allocation limit." />
 
         <div class="flex justify-end gap-2 border-t border-slate-100 pt-5 mt-2">
             <a href="{{ route('accounts.index') }}" class="btn btn-secondary">Cancel</a>

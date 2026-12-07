@@ -15,7 +15,7 @@
                 @if (config('auth.allow_registration', false))
                 <a href="{{ route('register') }}" class="inline-flex items-center gap-2 rounded-full bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700 ring-1 ring-inset ring-brand-600/20 hover:bg-brand-100 transition-colors">
                     <span class="flex h-2 w-2 rounded-full bg-brand-500 animate-pulse"></span>
-                    Now live · 0% transaction fee
+                    Self-hosted UPI payment orchestration
                     <x-icon name="arrow-right" class="w-3 h-3" />
                 </a>
                 @endif
@@ -27,7 +27,7 @@
                     </span>
                     in your bank account
                 </h1>
-                <p class="mt-6 text-lg text-slate-600 max-w-xl leading-relaxed">Dynamic QR for every order, automatic payment confirmation and signed webhooks. No settlement delays — money lands straight in your own UPI account.</p>
+                <p class="mt-6 text-lg text-slate-600 max-w-xl leading-relaxed">Create UPI payment links and QR codes, review payment evidence, and receive signed webhook notifications.</p>
                 <div class="mt-10 flex flex-wrap gap-3">
                     @if (config('auth.allow_registration', false))
                     <a href="{{ route('register') }}" class="btn btn-primary btn-lg shadow-lg shadow-brand-600/30 hover:shadow-xl hover:shadow-brand-600/40 transition-all">Start for free <x-icon name="arrow-right" class="w-5 h-5" /></a>
@@ -35,7 +35,7 @@
                     <a href="{{ route('docs') }}" class="btn btn-secondary btn-lg"><x-icon name="code" class="w-5 h-5" /> View API docs</a>
                 </div>
                 <div class="mt-10 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm text-slate-500">
-                    @foreach (['No setup fee', 'Instant settlement', 'All UPI apps', 'Cancel anytime'] as $point)
+                    @foreach (['Self-hosted', 'Sandbox', 'Signed webhooks'] as $point)
                         <span class="flex items-center gap-1.5"><x-icon name="check-circle" class="w-4 h-4 text-emerald-500" /> {{ $point }}</span>
                     @endforeach
                 </div>
@@ -88,25 +88,6 @@
         </div>
     </section>
 
-    {{-- Stats --}}
-    <section class="border-y border-slate-200/70 bg-slate-50 py-12">
-        <div class="mx-auto max-w-6xl px-4 sm:px-6">
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-8 text-center">
-                @foreach ([
-                    ['₹0', 'Transaction fee', 'text-emerald-600'],
-                    ['< 5s', 'Auto verification', 'text-brand-600'],
-                    ['99.9%', 'Uptime SLA', 'text-sky-600'],
-                    ['6 UPI apps', 'Supported', 'text-amber-600'],
-                ] as [$val, $label, $color])
-                    <div class="group">
-                        <div class="text-3xl sm:text-4xl font-extrabold tracking-tight {{ $color }}">{{ $val }}</div>
-                        <div class="mt-1.5 text-sm text-slate-500 font-medium">{{ $label }}</div>
-                    </div>
-                @endforeach
-            </div>
-        </div>
-    </section>
-
     {{-- Integrations strip --}}
     <section class="bg-white py-10 border-b border-slate-200/70">
         <div class="mx-auto max-w-6xl px-4 sm:px-6 text-center">
@@ -140,9 +121,9 @@
             <div class="mt-14 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
                 @foreach ([
                     ['qr', 'Dynamic QR per order', 'Every order gets a QR with the exact amount and a unique reference, so payments are matched automatically.', 'bg-violet-600'],
-                    ['bolt', 'Automatic verification', 'Connect Paytm for Business and payments are confirmed within seconds, no screenshots needed.', 'bg-amber-500'],
-                    ['banknotes', 'Direct settlement', 'Money goes straight from your customer to your bank account. We never touch your funds.', 'bg-emerald-600'],
-                    ['link', 'Signed webhooks', 'Get notified on your server the moment an order is paid, with HMAC signatures and automatic retries.', 'bg-sky-600'],
+                    ['bolt', 'Automatic verification', 'Configured provider integrations can check transaction status. Availability depends on the provider and deployment.', 'bg-amber-500'],
+                    ['banknotes', 'UPI checkout', 'Create payment links for configured UPI accounts. Payment processing and settlement depend on the selected payment path.', 'bg-emerald-600'],
+                    ['link', 'Signed webhooks', 'Receive signed payment events on your server, with automatic retries.', 'bg-sky-600'],
                     ['code', 'Developer-friendly API', 'Create orders and check status with a simple REST API. Integrate in under an hour.', 'bg-brand-600'],
                     ['users', 'Multi-merchant ready', 'Multiple UPI accounts per business, a clean dashboard, and payment links you can share anywhere.', 'bg-rose-500'],
                 ] as [$icon, $title, $text, $bg])
@@ -152,83 +133,6 @@
                         </div>
                         <h3 class="mt-5 font-semibold text-slate-900 group-hover:text-brand-700 transition-colors">{{ $title }}</h3>
                         <p class="mt-2 text-sm text-slate-600 leading-relaxed">{{ $text }}</p>
-                    </div>
-                @endforeach
-            </div>
-        </div>
-    </section>
-
-    {{-- Comparison --}}
-    <section class="py-20 lg:py-24 bg-white border-b border-slate-200/70">
-        <div class="mx-auto max-w-4xl px-4 sm:px-6">
-            <div class="text-center mb-12">
-                <div class="text-sm font-semibold text-brand-600">Why choose us</div>
-                <h2 class="mt-2 text-3xl font-bold tracking-tight text-slate-900">vs traditional payment gateways</h2>
-            </div>
-            <div class="card overflow-hidden">
-                <div class="overflow-x-auto">
-                <table class="min-w-full divide-y divide-slate-100 text-sm">
-                    <thead class="bg-slate-50">
-                        <tr>
-                            <th class="th text-left w-1/2">Feature</th>
-                            <th class="th text-center text-brand-700">{{ config('app.name') }}</th>
-                            <th class="th text-center text-slate-500">Traditional PG</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        @foreach ([
-                            ['Transaction fee', '0%', '1.5–2.5%'],
-                            ['Settlement time', 'Instant', '1–3 business days'],
-                            ['Holds your funds', 'Never', 'Yes'],
-                            ['RBI registration needed', 'No', 'Yes'],
-                            ['Setup time', '< 1 hour', 'Days to weeks'],
-                            ['Dynamic QR per order', true, false],
-                            ['Webhook with HMAC', true, true],
-                        ] as [$feature, $ours, $theirs])
-                            <tr class="hover:bg-slate-50/50 transition-colors">
-                                <td class="td font-medium text-slate-700">{{ $feature }}</td>
-                                <td class="td text-center">
-                                    @if ($ours === true) <x-icon name="check" class="w-5 h-5 text-emerald-500 mx-auto" />
-                                    @elseif ($ours === false) <x-icon name="x-mark" class="w-5 h-5 text-slate-300 mx-auto" />
-                                    @else <span class="font-semibold text-emerald-600">{{ $ours }}</span>
-                                    @endif
-                                </td>
-                                <td class="td text-center">
-                                    @if ($theirs === true) <x-icon name="check" class="w-5 h-5 text-slate-400 mx-auto" />
-                                    @elseif ($theirs === false) <x-icon name="x-mark" class="w-5 h-5 text-slate-300 mx-auto" />
-                                    @else <span class="text-slate-500">{{ $theirs }}</span>
-                                    @endif
-                                </td>
-                            </tr>
-                        @endforeach
-                    </tbody>
-                </table>
-                </div>
-            </div>
-        </div>
-    </section>
-        <div class="mx-auto max-w-6xl px-4 sm:px-6">
-            <div class="text-center mb-12">
-                <div class="text-sm font-semibold text-brand-600">Trusted by merchants</div>
-                <h2 class="mt-2 text-3xl font-bold tracking-tight text-slate-900">What our users say</h2>
-            </div>
-            <div class="grid sm:grid-cols-3 gap-6">
-                @foreach ([
-                    ['Rahul Verma', 'E-commerce Store Owner', 'RV', 'Integration took less than an hour. Payments hit my account instantly — no waiting for settlements.'],
-                    ['Priya Nair', 'Freelance Designer', 'PN', 'Finally a payment tool that doesn\'t take a cut. The QR checkout looks professional and my clients love it.'],
-                    ['Amit Joshi', 'SaaS Founder', 'AJ', 'Webhooks are rock solid. We\'ve processed thousands of orders without a single missed notification.'],
-                ] as [$name, $role, $initials, $quote])
-                    <div class="card p-6 flex flex-col gap-4">
-                        <div class="flex gap-1">
-                            @for ($i = 0; $i < 5; $i++)
-                                <svg class="w-4 h-4 text-amber-400 fill-current" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
-                            @endfor
-                        </div>
-                        <p class="text-slate-600 text-sm leading-relaxed flex-1">"{{ $quote }}"</p>
-                        <div class="flex items-center gap-3 pt-2 border-t border-slate-100">
-                            <div class="grid place-items-center w-9 h-9 rounded-full bg-brand-600 text-white text-xs font-bold">{{ $initials }}</div>
-                            <div><div class="text-sm font-semibold text-slate-900">{{ $name }}</div><div class="text-xs text-slate-500">{{ $role }}</div></div>
-                        </div>
                     </div>
                 @endforeach
             </div>
@@ -276,99 +180,6 @@
         </div>
     </section>
 
-    {{-- Pricing --}}
-    <section id="pricing" class="bg-slate-50 border-y border-slate-200/70 py-20 lg:py-28">
-        <div class="mx-auto max-w-6xl px-4 sm:px-6 text-center">
-            <div class="text-sm font-semibold text-brand-600">Pricing</div>
-            <h2 class="mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900">Simple and transparent</h2>
-            <p class="mt-4 text-lg text-slate-600">No per-transaction cut. Keep 100% of every payment.</p>
-            <div class="mt-12 grid sm:grid-cols-3 gap-6 items-stretch">
-
-                {{-- Starter --}}
-                <div class="card p-8 text-left flex flex-col">
-                    <div class="font-semibold text-slate-900 text-lg">Starter</div>
-                    <p class="mt-1 text-sm text-slate-500">Perfect for individuals & small stores</p>
-                    <div class="mt-6 flex items-baseline gap-1">
-                        <span class="text-5xl font-extrabold tracking-tight text-slate-900">Free</span>
-                    </div>
-                    <div class="mt-1 text-sm text-slate-500">0% transaction fee · forever</div>
-                    <ul class="mt-8 space-y-3 text-sm text-slate-700 flex-1">
-                        @foreach ([
-                            '1 UPI account',
-                            'Up to ₹50,000/day',
-                            'Payment links & API orders',
-                            'Manual UTR verification',
-                            'Basic dashboard',
-                        ] as $f)
-                            <li class="flex items-center gap-3"><x-icon name="check" class="w-5 h-5 text-emerald-500 shrink-0" /> {{ $f }}</li>
-                        @endforeach
-                    </ul>
-                    @if (config('auth.allow_registration', false))
-                    <a href="{{ route('register') }}" class="btn btn-secondary w-full mt-8 py-3">Get started free</a>
-                    @endif
-                </div>
-
-                {{-- Pro --}}
-                <div class="card p-8 text-left flex flex-col ring-2 ring-brand-600 relative">
-                    <span class="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-brand-600 px-3 py-0.5 text-xs font-semibold text-white">Most popular</span>
-                    <div class="font-semibold text-slate-900 text-lg">Pro</div>
-                    <p class="mt-1 text-sm text-slate-500">For growing businesses</p>
-                    <div class="mt-6 flex items-baseline gap-1">
-                        <span class="text-5xl font-extrabold tracking-tight text-slate-900">₹999</span>
-                        <span class="text-slate-500">/month</span>
-                    </div>
-                    <div class="mt-1 text-sm text-slate-500">0% transaction fee</div>
-                    <ul class="mt-8 space-y-3 text-sm text-slate-700 flex-1">
-                        @foreach ([
-                            'Up to 5 UPI accounts',
-                            'Up to ₹5,00,000/day',
-                            'Auto Paytm for Business verification',
-                            'Signed webhooks with retries',
-                            'Multiple merchants support',
-                            'Dashboard & reports',
-                            'Priority email support',
-                        ] as $f)
-                            <li class="flex items-center gap-3"><x-icon name="check" class="w-5 h-5 text-brand-600 shrink-0" /> {{ $f }}</li>
-                        @endforeach
-                    </ul>
-                    @if (config('auth.allow_registration', false))
-                    <a href="{{ route('register') }}" class="btn btn-primary w-full mt-8 py-3">Start free trial</a>
-                    @endif
-                </div>
-
-                {{-- Business --}}
-                <div class="card p-8 text-left flex flex-col">
-                    <div class="font-semibold text-slate-900 text-lg">Business</div>
-                    <p class="mt-1 text-sm text-slate-500">For high-volume operations</p>
-                    <div class="mt-6 flex items-baseline gap-1">
-                        <span class="text-5xl font-extrabold tracking-tight text-slate-900">₹2,999</span>
-                        <span class="text-slate-500">/month</span>
-                    </div>
-                    <div class="mt-1 text-sm text-slate-500">0% transaction fee</div>
-                    <ul class="mt-8 space-y-3 text-sm text-slate-700 flex-1">
-                        @foreach ([
-                            'Unlimited UPI accounts',
-                            'Unlimited daily volume',
-                            'Auto verification (all providers)',
-                            'Signed webhooks with retries',
-                            'White-label checkout page',
-                            'Advanced analytics & exports',
-                            'Dedicated account manager',
-                            'SLA-backed support',
-                        ] as $f)
-                            <li class="flex items-center gap-3"><x-icon name="check" class="w-5 h-5 text-emerald-500 shrink-0" /> {{ $f }}</li>
-                        @endforeach
-                    </ul>
-                    @if (config('auth.allow_registration', false))
-                    <a href="{{ route('register') }}" class="btn btn-secondary w-full mt-8 py-3">Contact sales</a>
-                    @endif
-                </div>
-
-            </div>
-            <p class="mt-8 text-sm text-slate-500">All plans include 0% transaction fee. No hidden charges. Cancel anytime.</p>
-        </div>
-    </section>
-
     {{-- FAQ --}}
     <section class="py-20 lg:py-28 bg-slate-50 border-t border-slate-200/70">
         <div class="mx-auto max-w-3xl px-4 sm:px-6">
@@ -378,12 +189,10 @@
             </div>
             <div class="space-y-3">
                 @foreach ([
-                    ['Do you hold my money?', 'No. Customers pay directly into your own UPI account. We only generate the QR code and verify whether the payment was made. We are not a payment aggregator.'],
-                    ['Which UPI apps are supported?', 'All of them — Google Pay, PhonePe, Paytm, BHIM, Amazon Pay, CRED, and any bank app that supports UPI.'],
-                    ['How is a payment confirmed?', 'With a Paytm for Business account, we check the payment status automatically within seconds. For other UPI IDs, you or your customer can confirm with the UTR number from the dashboard.'],
-                    ['How long does integration take?', 'Most developers integrate in under an hour using our REST API and webhooks. You can also create payment links from the dashboard without writing any code.'],
-                    ['Is this legal without RBI registration?', 'Yes. Since payments go directly to your own UPI account and we never hold or settle funds, we are a software tool — not a payment aggregator. Always consult a legal advisor for your specific use case.'],
-                    ['Can I use multiple UPI accounts?', 'Yes. Pro and Business plans support multiple UPI accounts with automatic rotation and per-account daily limits.'],
+                    ['Which UPI apps are supported?', 'The checkout presents a UPI QR or intent where supported by the selected payment path and device.'],
+                    ['How is a payment confirmed?', 'Configured integrations check provider evidence. Manual UPI references can be submitted for merchant review.'],
+                    ['How do I integrate?', 'Use the REST API and webhooks, or create payment links from the merchant dashboard.'],
+                    ['Can I use multiple UPI accounts?', 'Yes. Configure multiple eligible UPI accounts and account rotation from the merchant dashboard.'],
                 ] as [$q, $a])
                     <details class="group card px-6 py-5 open:shadow-md transition-shadow">
                         <summary class="flex cursor-pointer list-none items-center justify-between font-semibold text-slate-900 gap-4">
@@ -446,7 +255,6 @@
                 <div class="text-xs font-semibold uppercase tracking-widest text-slate-500 mb-4">Product</div>
                 <ul class="space-y-3 text-sm">
                     <li><a href="{{ route('home') }}#features" class="hover:text-white transition-colors">Features</a></li>
-                    <li><a href="{{ route('home') }}#pricing" class="hover:text-white transition-colors">Pricing</a></li>
                     <li><a href="{{ route('home') }}#how" class="hover:text-white transition-colors">How it works</a></li>
                     <li><a href="{{ route('docs') }}" class="hover:text-white transition-colors">API Docs</a></li>
                 </ul>

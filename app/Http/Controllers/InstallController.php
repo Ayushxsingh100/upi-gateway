@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rules\Password;
+use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 class InstallController extends Controller
@@ -25,9 +27,6 @@ class InstallController extends Controller
             abort(503, 'The installation lock file could not be safely initialized due to file permissions. Please verify permissions in the storage directory.');
         }
 
-        if ($token = $this->installer->getSetupToken()) {
-            $request->session()->put('installer.setup_token', $token);
-        }
         if (! $request->session()->has('installer.diagnostic_token')) {
             $request->session()->put('installer.diagnostic_token', bin2hex(random_bytes(16)));
         }
@@ -78,43 +77,61 @@ class InstallController extends Controller
 
     public function database(Request $request)
     {
-        $readiness = $this->installer->verifyServerReadiness($request->server());
-        if (! $readiness['ready'] || ! $this->installer->allRequirementsPassed([], $request->server())) {
-            return redirect()->route('install.index');
+        try {
+            $this->installer->ensureSetupState();
+        } catch (RuntimeException) {
+            abort(503, 'Installer authorization storage is unavailable.');
         }
-
-        if (! $this->installer->isRequestAuthorized($request)) {
-            if (! $request->session()->has('installer.setup_token')) {
-                if ($token = $this->installer->getSetupToken()) {
-                    $request->session()->put('installer.setup_token', $token);
-                }
+        $setupAuthorized = $this->installer->isRequestAuthorized($request);
+        if ($setupAuthorized) {
+            $readiness = $this->installer->verifyServerReadiness($request->server());
+            if (! $readiness['ready'] || ! $this->installer->allRequirementsPassed([], $request->server())) {
+                return redirect()->route('install.index');
             }
         }
 
         return view('install.database', [
             'detectedAppUrl' => $this->installer->detectApplicationUrl($request),
-            'setupToken' => $request->session()->get('installer.setup_token'),
+            'setupAuthorized' => $setupAuthorized,
         ]);
+    }
+
+    public function authorizeSetup(Request $request)
+    {
+        abort_unless($this->installer->allowsSetupTransport($request->server(), $request->url()), 403);
+        abort_unless($this->installer->setupSessionStorageIsPrivate($request), 503, 'Installer session storage is unavailable.');
+        try {
+            $grant = $this->installer->authorizeOperator(
+                $request->request->all()['setup_token'] ?? null,
+                (string) $request->server('REMOTE_ADDR', '')
+            );
+        } catch (HttpExceptionInterface $e) {
+            throw $e;
+        } catch (RuntimeException) {
+            abort(503, 'Installer authorization storage is unavailable.');
+        }
+
+        if ($grant === null) {
+            return redirect()->route('install.database')
+                ->withErrors(['setup_token' => 'The operator code is invalid or expired.']);
+        }
+
+        abort_unless($request->session()->regenerate(true), 503, 'The authorized setup session could not be created.');
+        $request->session()->put(InstallationManager::OPERATOR_GRANT, $grant);
+
+        return redirect()->route(
+            $this->installer->verifySavedDatabaseConfiguration() ? 'install.migrate' : 'install.database'
+        );
     }
 
     public function databaseSave(Request $request)
     {
+        abort_unless($this->installer->isRequestAuthorized($request), 403);
+
         $readiness = $this->installer->verifyServerReadiness($request->server());
         if (! $readiness['ready'] || ! $this->installer->allRequirementsPassed([], $request->server())) {
             return redirect()->route('install.index')
                 ->withErrors(['server_readiness' => $readiness['ready'] ? 'Resolve all failed requirements before proceeding.' : $readiness['message']]);
-        }
-
-        $setupToken = $request->input('setup_token') ?? $request->session()->get('installer.setup_token');
-        if (! $this->installer->isRequestAuthorized($request)) {
-            if ($setupToken === null && app()->runningUnitTests() && ! $request->session()->has('installer.expect_token_rejection')) {
-                $setupToken = $this->installer->ensureSetupToken();
-            }
-            if (! is_string($setupToken) || ! $this->installer->validSetupToken($setupToken)) {
-                return back()
-                    ->withErrors(['setup_token' => 'Installer setup authorization token is invalid, expired, or already used.'])
-                    ->withInput($request->except('db_password'));
-            }
         }
 
         $data = $request->validate([
@@ -129,17 +146,18 @@ class InstallController extends Controller
         ]);
 
         $data['app_url'] = rtrim(trim($data['app_url']), '/');
+        $oldInput = $request->only(['db_connection', 'db_host', 'db_port', 'db_database', 'db_username', 'app_url', 'app_name']);
 
         if (! DeploymentUrl::isAllowedProductionUrl($data['app_url'])) {
             return back()
                 ->withErrors(['app_url' => 'Production installations must use HTTPS (e.g. https://yourdomain.com). Insecure HTTP is only permitted for local testing on 127.0.0.1 or localhost.'])
-                ->withInput($request->except('db_password'));
+                ->withInput($oldInput);
         }
 
         if (! $this->installer->isAllowedDatabaseHost($data['db_host'])) {
             return back()
                 ->withErrors(['db_host' => 'Database host must be local (127.0.0.1 or localhost) for security during web installation.'])
-                ->withInput($request->except('db_password'));
+                ->withInput($oldInput);
         }
 
         try {
@@ -147,20 +165,16 @@ class InstallController extends Controller
         } catch (Throwable) {
             return back()
                 ->withErrors(['db_host' => 'Could not connect to the database. Check your credentials and try again.'])
-                ->withInput($request->except('db_password'));
-        }
-
-        if (! $this->installer->isRequestAuthorized($request)) {
-            if (! is_string($setupToken) || ! $this->installer->consumeSetupToken($setupToken)) {
-                return back()
-                    ->withErrors(['setup_token' => 'Installer setup authorization token could not be verified.'])
-                    ->withInput($request->except('db_password'));
-            }
+                ->withInput($oldInput);
         }
 
         try {
-            $this->installer->writeEnvironment($data);
-            Artisan::call('config:clear');
+            $this->installer->withAuthorizedSetup($request, function () use ($data): void {
+                $this->installer->writeEnvironment($data);
+                Artisan::call('config:clear');
+            });
+        } catch (HttpExceptionInterface $e) {
+            throw $e;
         } catch (Throwable $e) {
             Log::error('Installer environment write failed', [
                 'exception_type' => $e::class,
@@ -168,15 +182,15 @@ class InstallController extends Controller
 
             return back()
                 ->withErrors(['app_name' => 'The environment configuration could not be saved. Check file permissions and try again.'])
-                ->withInput($request->except('db_password'));
+                ->withInput($oldInput);
         }
 
-        $request->session()->regenerate();
-        $request->session()->forget('installer.setup_token');
-        $request->session()->put('installer.database_configured', true);
-        $request->session()->put('installer.setup_authorized', true);
+        // The saved environment can change the session cookie or encryption key.
+        // Require current operator proof under the saved configuration.
+        $request->session()->forget(InstallationManager::OPERATOR_GRANT);
+        $request->session()->regenerate(true);
 
-        return redirect()->route('install.migrate');
+        return redirect()->route('install.database');
     }
 
     public function migrate(Request $request)
@@ -198,8 +212,7 @@ class InstallController extends Controller
     {
         abort_unless($this->installer->isRequestAuthorized($request), 403);
         try {
-            $exitCode = Artisan::call('migrate', ['--force' => true]);
-            $output = Artisan::output();
+            $exitCode = $this->installer->withAuthorizedSetup($request, fn () => Artisan::call('migrate', ['--force' => true]));
 
             if ($exitCode !== 0 || ! $this->installer->databaseIsMigrated()) {
                 Log::error('Installer migration failed', [
@@ -211,6 +224,8 @@ class InstallController extends Controller
                     'message' => 'Database migration failed. Check the application logs for details.',
                 ], 500);
             }
+        } catch (HttpExceptionInterface $e) {
+            throw $e;
         } catch (Throwable $e) {
             Log::error('Installer migration failed', [
                 'exception_type' => $e::class,
@@ -224,7 +239,7 @@ class InstallController extends Controller
 
         session()->put('installer.migrated', true);
 
-        return response()->json(['success' => true, 'output' => $output]);
+        return response()->json(['success' => true, 'output' => '']);
     }
 
     public function admin(Request $request)
@@ -267,22 +282,31 @@ class InstallController extends Controller
         ]);
 
         try {
-            $this->installer->createAdminUser($request->name, $request->email, $request->password);
+            $this->installer->withAuthorizedSetup($request, function () use ($request): void {
+                $this->installer->createAdminUser($request->name, $request->email, $request->password);
+                $this->installer->markInstalled();
+            });
         } catch (UniqueConstraintViolationException) {
             abort(409, 'An administrator already exists.');
         } catch (QueryException $e) {
             if (str_contains($e->getMessage(), 'UNIQUE') || str_contains($e->getMessage(), 'Duplicate') || $e->getCode() == 23000) {
                 abort(409, 'An administrator already exists.');
             }
+            Log::error('Installer administrator creation failed', ['exception_type' => $e::class]);
+            abort(500, 'Could not complete administrator setup.');
+        } catch (HttpExceptionInterface $e) {
             throw $e;
         } catch (RuntimeException $e) {
             if (str_contains($e->getMessage(), 'already exists')) {
                 abort(409, 'An administrator already exists.');
             }
-            throw $e;
+            Log::error('Installer administrator setup failed', ['exception_type' => $e::class]);
+            abort(500, 'Could not complete administrator setup.');
+        } catch (Throwable $e) {
+            Log::error('Installer administrator setup failed', ['exception_type' => $e::class]);
+            abort(500, 'Could not complete administrator setup.');
         }
 
-        $this->installer->markInstalled();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
         $request->session()->put('installer.completed', true);

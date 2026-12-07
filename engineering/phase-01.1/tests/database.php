@@ -4,15 +4,18 @@ declare(strict_types=1);
 
 use App\Http\Controllers\CheckoutController;
 use App\Http\Controllers\Api\AccountApiController;
+use App\Http\Controllers\Admin\AdminController;
 use App\Http\Controllers\Api\OrderApiController;
 use App\Http\Controllers\OrderController;
 use App\Http\Middleware\AuthenticateApiKey;
 use App\Http\Middleware\EnsureAdmin;
 use App\Http\Middleware\RedirectIfInstalled;
 use App\Jobs\SendWebhook;
+use App\Models\AdminAuditLog;
 use App\Models\Order;
 use App\Models\PaymentAccount;
 use App\Models\User;
+use App\Models\VerificationLeaseRecoveryAudit;
 use App\Models\WebhookOutbox;
 use App\Services\OrderService;
 use App\Services\VerificationProcessInspector;
@@ -28,6 +31,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
@@ -90,6 +94,29 @@ function sandboxEvent(OrderService $service, User $owner): array
 }
 
 return [
+    'AMOUNT-01' => inTransaction(function (): void {
+        $owner = merchant('phase3-precision');
+        account($owner, ['daily_limit' => null]);
+        $create = static function (string $amount) use ($owner) {
+            $request = Request::create('/orders', 'POST', ['amount' => $amount]);
+            $request->setUserResolver(fn () => $owner);
+            return app(OrderController::class)->store($request);
+        };
+
+        foreach (['1.00', '1.01', '100000.00'] as $amount) {
+            $create($amount);
+            $order = $owner->orders()->orderByDesc('id')->firstOrFail();
+            same($amount, (string) $order->amount);
+            parse_str(parse_url($order->upiIntentUrl(), PHP_URL_QUERY), $query);
+            same($amount, $query['am']);
+            same(200, app(CheckoutController::class)->qr($order)->getStatusCode());
+        }
+        foreach (['0.99', '1.001', '100000.01', '1e1', 'invalid'] as $amount) {
+            $error = raises(ValidationException::class, fn () => $create($amount));
+            same(true, array_key_exists('amount', $error->errors()));
+        }
+        same(3, $owner->orders()->count());
+    }),
     'MU-03' => inTransaction(function (OrderService $service): void {
         $owner = merchant('phase11-review');
         account($owner);
@@ -235,6 +262,75 @@ return [
         same(Order::EXPIRED, $service->check($manual)->status);
         same(Order::EXPIRED, $service->check($sandbox)->status);
     }),
+    'LEASE-01' => inTransaction(function (OrderService $service): void {
+        $order = hostedOrder($service, 'phase3-lease-recovery');
+        $lease = setFixtureLease($order);
+        $order->forceFill([
+            'status' => Order::EXPIRED,
+            'expires_at' => now()->subDays(2),
+            'verification_expires_at' => now()->subMinute(),
+        ])->save();
+        $arguments = [
+            'order' => (string) $order->id,
+            'execution' => $lease->token,
+            'generation' => (string) $lease->generation,
+            'operator' => 'fixture operator',
+            'reason' => 'fixture shutdown was confirmed',
+            '--confirm-stopped' => true,
+        ];
+        same(1, Artisan::call('orders:recover-verification-lease', $arguments + ['--confirm-node-shutdown' => true]));
+        $order->forceFill(['expires_at' => now()->subMinute()])->save();
+        same(1, Artisan::call('orders:recover-verification-lease', $arguments));
+        same($lease->token, $order->fresh()->verification_token);
+        same(0, Artisan::call('orders:recover-verification-lease', $arguments + ['--confirm-node-shutdown' => true]));
+        $order->refresh();
+        same(null, $order->verification_token);
+        same($lease->generation, $order->verification_generation);
+        same($lease->generation, (int) VerificationLeaseRecoveryAudit::where('order_id', $order->id)->sole()->previous_generation);
+        same(Order::EXPIRED, $order->status);
+        same(false, WebhookOutbox::where('order_id', $order->id)->exists());
+        same($lease->generation + 1, $service->acquireVerificationLease($order)?->generation);
+    }),
+    'BUDGET-01' => inTransaction(function (OrderService $service): void {
+        $order = hostedOrder($service, 'phase3-allocation-overage');
+        $order->forceFill(['status' => Order::EXPIRED, 'expires_at' => now()->subMinute()])->save();
+        $order->paymentAccount->update(['daily_limit' => '1.00']);
+        raises(ValidationException::class, fn () => $service->create($order->user, [
+            'amount' => '15.25', 'payment_account_id' => $order->payment_account_id,
+        ]));
+        $lease = setFixtureLease($order);
+        $evidence = VerificationResult::fromPhonePePg($order, '15.25', null, 'synthetic-overage',
+            occurredAt: CarbonImmutable::instance(now()));
+        same(Order::PAID, $service->markPaid($order, $evidence, $lease)->status);
+        same(1, WebhookOutbox::where('order_id', $order->id)->where('event', 'order.paid')->count());
+    }),
+    'SCHED-01' => inTransaction(function (OrderService $service): void {
+        Cache::forget('scheduler:orders:pending-cursor');
+        $previous = config('gateway.pending_verification_batch_size');
+        config(['gateway.pending_verification_batch_size' => 1]);
+        try {
+            $blocked = [];
+            foreach (['a', 'b'] as $suffix) {
+                $order = hostedOrder($service, 'phase3-scheduler-blocked-'.$suffix);
+                setFixtureLease($order);
+                $blocked[] = $order;
+            }
+            $eligible = $service->create(merchant('phase3-scheduler-suffix'), ['amount' => '15.25'], Order::SANDBOX);
+            $eligible->forceFill(['expires_at' => now()->subMinute()])->save();
+
+            for ($i = 0; $i < 3; $i++) {
+                same(0, Artisan::call('orders:check-pending'));
+            }
+            same(Order::EXPIRED, $eligible->fresh()->status);
+            foreach ($blocked as $order) {
+                same(Order::PENDING, $order->fresh()->status);
+                same(null, $order->fresh()->last_checked_at);
+            }
+        } finally {
+            config(['gateway.pending_verification_batch_size' => $previous]);
+            Cache::forget('scheduler:orders:pending-cursor');
+        }
+    }),
     'SB-03' => reconciliationTransaction(function (OrderService $service): void {
         $owner = merchant('phase11-sandbox-webhook');
         $owner->forceFill([
@@ -375,6 +471,70 @@ return [
         same(1, $retention->rollbackPayloads());
         same($payload, $event->refresh()->payload);
     }),
+    'RET-01' => inTransaction(function (OrderService $service): void {
+        [$blocked] = sandboxEvent($service, merchant('phase34-unresolved-outbox'));
+        [$eligible, $event] = sandboxEvent($service, merchant('phase34-eligible-archive'));
+        $past = now()->subDays(90);
+        $event->forceFill(['status' => 'delivered', 'delivered_at' => $past])->save();
+        $blocked->forceFill(['paid_at' => $past])->save();
+        $eligible->forceFill(['paid_at' => $past])->save();
+        $ids = [];
+        foreach ([$blocked, $eligible] as $order) {
+            $ids[] = DB::table('webhook_logs')->insertGetId([
+                'order_id' => $order->id,
+                'event' => 'order.paid',
+                'url' => 'https://example.invalid/webhook',
+                'payload' => '{}',
+                'created_at' => $past,
+                'updated_at' => $past,
+            ]);
+        }
+
+        same(1, app(WebhookRetentionService::class)->pruneEligibleLogs(1));
+        same(true, DB::table('webhook_logs')->where('id', $ids[0])->exists());
+        same(false, DB::table('webhook_logs')->where('id', $ids[1])->exists());
+        same(true, DB::table('archived_webhook_logs')->where('id', $ids[1])->exists());
+
+        $migration = require database_path('migrations/2026_11_20_000001_create_archived_webhook_records.php');
+        raises(RuntimeException::class, fn () => $migration->down());
+        same(true, DB::table('archived_webhook_logs')->where('id', $ids[1])->exists());
+    }),
+    'RET-02' => inTransaction(function (OrderService $service): void {
+        Cache::forget('webhooks:retention:log-cursor');
+        [$order, $event] = sandboxEvent($service, merchant('phase3-archive-conflict'));
+        $past = now()->subDays(90);
+        $order->forceFill(['paid_at' => $past])->save();
+        $event->forceFill(['status' => 'delivered', 'delivered_at' => $past])->save();
+        $log = [
+            'order_id' => $order->id,
+            'event' => 'order.paid',
+            'url' => 'https://example.invalid/webhook',
+            'payload' => '{}',
+            'created_at' => $past,
+            'updated_at' => $past,
+        ];
+        $conflicts = [];
+        for ($i = 0; $i < 2; $i++) {
+            $id = DB::table('webhook_logs')->insertGetId($log);
+            $conflicts[] = $id;
+            DB::table('archived_webhook_logs')->insert(['id' => $id, 'url' => 'https://other.invalid/webhook'] + $log);
+        }
+        $eligible = DB::table('webhook_logs')->insertGetId($log);
+        $retention = app(WebhookRetentionService::class);
+        try {
+            same(0, $retention->pruneEligibleLogs(1));
+            same(0, $retention->pruneEligibleLogs(1));
+            same(1, $retention->pruneEligibleLogs(1));
+            same(0, $retention->pruneEligibleLogs(1));
+            same(2, DB::table('webhook_logs')->whereIn('id', $conflicts)->count());
+            same(2, DB::table('archived_webhook_logs')->whereIn('id', $conflicts)
+                ->where('url', 'https://other.invalid/webhook')->count());
+            same(false, DB::table('webhook_logs')->where('id', $eligible)->exists());
+            same(1, DB::table('archived_webhook_logs')->where('id', $eligible)->count());
+        } finally {
+            Cache::forget('webhooks:retention:log-cursor');
+        }
+    }),
     'OPS-01' => inTransaction(function (): void {
         $base = storage_path('app/private/phase11-'.bin2hex(random_bytes(6)));
         if (!mkdir($base, 0700)) {
@@ -410,6 +570,50 @@ return [
         same(403, raises(HttpException::class,
             fn () => app(EnsureAdmin::class)->handle($request, fn () => response('unexpected')))->getStatusCode());
     }),
+    'ADMIN-01' => inTransaction(function (): void {
+        $operator = merchant('phase22-operator');
+        $operator->forceFill(['role' => 'admin'])->save();
+        $target = merchant('phase22-target');
+        $request = Request::create('/admin', 'POST');
+        $request->setUserResolver(fn () => $operator);
+        $controller = app(AdminController::class);
+
+        AdminAuditLog::creating(static function (AdminAuditLog $log) use ($target): void {
+            if ((int) $log->subject_id === (int) $target->id && $log->action === 'merchant_enabled') {
+                throw new RuntimeException('Synthetic audit insert failure');
+            }
+        });
+
+        $controller->toggleMerchant($request, $target);
+        same(false, $target->fresh()->is_active);
+        $audit = AdminAuditLog::where('subject_type', 'user')->where('subject_id', $target->id);
+        same('merchant_disabled', $audit->sole()->action);
+        same((int) $operator->id, $audit->sole()->actor_admin_id);
+
+        $failure = raises(RuntimeException::class, fn () => $controller->toggleMerchant($request, $target));
+        same('Synthetic audit insert failure', $failure->getMessage());
+        same(false, $target->fresh()->is_active);
+        same(1, $audit->count());
+        same(403, raises(HttpException::class,
+            fn () => $controller->toggleMerchant($request, $operator))->getStatusCode());
+    }),
+    'ADMIN-02' => inTransaction(function (OrderService $service): void {
+        $owner = merchant('phase3-denial-owner');
+        account($owner);
+        $order = $service->create($owner, ['amount' => '15.25']);
+        $operator = merchant('phase3-denial-admin');
+        $operator->forceFill(['role' => 'admin'])->save();
+
+        $request = Request::create('/admin', 'POST');
+        $request->setUserResolver(fn () => $operator);
+        $error = raises(HttpException::class,
+            fn () => app(AdminController::class)->manualPaymentOverride($request, $order));
+        same(403, $error->getStatusCode());
+        same('Administrative payment override is unavailable.', $error->getMessage());
+        same(Order::PENDING, $order->fresh()->status);
+        same(false, WebhookOutbox::where('order_id', $order->id)->exists());
+        same(false, AdminAuditLog::where('subject_type', 'order')->where('subject_id', $order->id)->exists());
+    }),
     'OPS-03' => inTransaction(function (): void {
         $oldKey = random_bytes(32);
         $currentKey = random_bytes(32);
@@ -430,5 +634,24 @@ return [
         } finally {
             Model::encryptUsing(null);
         }
+    }),
+    'KEY-01' => inTransaction(function (): void {
+        $owner = merchant('phase23-credential-check');
+        $active = app('encrypter');
+        $old = new Encrypter(random_bytes(32), 'AES-256-CBC');
+        $ciphertext = $old->encryptString('synthetic-key-retirement-fixture');
+        $row = DB::table('users')->where('id', $owner->id);
+
+        $row->update(['sandbox_api_secret' => $ciphertext]);
+        same(1, Artisan::call('credentials:verify-active-key'));
+        same($ciphertext, $row->value('sandbox_api_secret'));
+        same(false, str_contains(Artisan::output(), 'synthetic-key-retirement-fixture'));
+
+        $row->update(['sandbox_api_secret' => $active->encryptString('synthetic-current')]);
+        same(0, Artisan::call('credentials:verify-active-key'));
+
+        $row->update(['sandbox_api_secret' => 'invalid-synthetic-ciphertext']);
+        same(1, Artisan::call('credentials:verify-active-key'));
+        same(false, str_contains(Artisan::output(), 'invalid-synthetic-ciphertext'));
     }),
 ];

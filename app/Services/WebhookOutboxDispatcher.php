@@ -48,6 +48,7 @@ class WebhookOutboxDispatcher
                 'claim_token' => $token, 'claimed_at' => now(),
                 'available_at' => now()->addSeconds(config('webhooks.claim_seconds')),
                 'dispatch_attempts' => $event->dispatch_attempts + 1,
+                'publication_generation' => $event->publication_generation + 1,
             ])->save();
 
             return $event;
@@ -62,8 +63,10 @@ class WebhookOutboxDispatcher
             }
             // Queue insertion is immediate here, never a deferred PendingDispatch.
             // No database row locks are held during publication.
-            Queue::push((new SendWebhook($event->order, $event->event, $event->event_id, $event->dispatch_attempts))->beforeCommit());
-            WebhookOutbox::whereKey($id)->where('claim_token', $token)->whereNull('delivered_at')
+            Queue::push((new SendWebhook($event->order, $event->event, $event->event_id,
+                $event->publication_generation, SendWebhook::OUTBOX_JOB_VERSION))->beforeCommit());
+            WebhookOutbox::whereKey($id)->where('claim_token', $token)
+                ->where('publication_generation', $event->publication_generation)->whereNull('delivered_at')
                 ->whereIn('status', ['pending', 'queued', 'failed'])->update([
                     'status' => 'queued', 'queued_at' => now(), 'claim_token' => null, 'claimed_at' => null,
                     'available_at' => now()->addSeconds(config('webhooks.reconcile_seconds')), 'last_error' => null,
@@ -71,7 +74,8 @@ class WebhookOutboxDispatcher
 
             return true;
         } catch (Throwable $e) {
-            WebhookOutbox::whereKey($id)->where('claim_token', $token)->whereNull('delivered_at')
+            WebhookOutbox::whereKey($id)->where('claim_token', $token)
+                ->where('publication_generation', $event->publication_generation)->whereNull('delivered_at')
                 ->whereIn('status', ['pending', 'queued', 'failed'])->update([
                     'status' => 'pending', 'claim_token' => null, 'claimed_at' => null,
                     'available_at' => now()->addSeconds(config('webhooks.dispatch_retry_seconds')),

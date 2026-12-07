@@ -4,7 +4,6 @@
         <nav class="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600">
             <a href="{{ route('home') }}#features" class="hover:text-slate-900 transition-colors">Features</a>
             <a href="{{ route('home') }}#how" class="hover:text-slate-900 transition-colors">How it works</a>
-            <a href="{{ route('home') }}#pricing" class="hover:text-slate-900 transition-colors">Pricing</a>
             <a href="{{ route('docs') }}" class="hover:text-slate-900 transition-colors">Developers</a>
         </nav>
         <div class="flex items-center gap-2">
