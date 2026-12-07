@@ -86,10 +86,11 @@ class AdminController extends Controller
         ]);
 
         $order->load('paymentAccount', 'user');
-        $order->setRelation('webhookLogs', app(WebhookHistoryService::class)->getAllLogsForOrder($order));
+        $webhookHistory = app(WebhookHistoryService::class)->paginateDeliverySummary($order, $request->integer('webhooks_page', 1));
 
         return view('orders.show', [
             'order' => $order,
+            'webhookHistory' => $webhookHistory,
             'readOnly' => true,
         ]);
     }

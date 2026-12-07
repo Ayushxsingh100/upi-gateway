@@ -14,11 +14,11 @@ class WebhookHistoryService
     /**
      * Build the deterministic unified query across active and archived tiers.
      */
-    public function getLogsQueryForOrder(Order|int $order): Builder
+    public function getLogsQueryForOrder(Order|int $order, ?array $columns = null): Builder
     {
         $orderId = $order instanceof Order ? $order->id : $order;
 
-        $columns = [
+        $columns ??= [
             'id', 'order_id', 'event', 'event_id', 'url', 'payload',
             'response_code', 'response_body', 'success', 'attempt',
             'error_label', 'created_at', 'updated_at',
@@ -50,6 +50,22 @@ class WebhookHistoryService
     public function getLogsForOrder(Order|int $order, int $perPage = 25): LengthAwarePaginator
     {
         return $this->getLogsQueryForOrder($order)->paginate($perPage);
+    }
+
+    public function paginateDeliverySummary(Order $order, int $page): LengthAwarePaginator
+    {
+        $columns = ['id', 'event', 'response_code', 'success', 'attempt', 'error_label', 'created_at'];
+
+        return $this->getLogsQueryForOrder($order, $columns)
+            ->reorder('id', 'desc')
+            ->orderByDesc('created_at')
+            ->orderBy('storage_tier')
+            ->paginate(25, ['*'], 'webhooks_page', max(1, min(1000000, $page)))
+            ->through(function ($row) {
+                $row->created_at = $row->created_at === null ? null : Carbon::parse($row->created_at);
+
+                return $row;
+            });
     }
 
     /**
