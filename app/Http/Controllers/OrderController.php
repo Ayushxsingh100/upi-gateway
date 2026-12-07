@@ -14,13 +14,18 @@ class OrderController extends Controller
     public function index(Request $request)
     {
         $environment = $request->query('environment') === Order::SANDBOX ? Order::SANDBOX : Order::LIVE;
-        $query = $request->user()->orders()->where('environment', $environment)->with('paymentAccount')->latest();
+        $query = $request->user()->orders()->where('environment', $environment)->with('paymentAccount')->latest()->orderByDesc('id');
 
-        if ($status = $request->query('status')) {
+        $status = $request->query('status');
+        $status = is_string($status) ? $status : '';
+        $search = $request->query('q');
+        $search = is_string($search) ? $search : '';
+
+        if ($status !== '') {
             $query->where('status', $status);
         }
 
-        if ($search = $request->query('q')) {
+        if ($search !== '') {
             $query->where(fn ($q) => $q->where('order_no', $search)
                 ->orWhere('client_order_id', $search)
                 ->orWhere('utr', $search));
@@ -31,7 +36,12 @@ class OrderController extends Controller
             ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
 
         return view('orders.index', [
-            'orders' => $query->paginate(20)->withQueryString(),
+            'orders' => $query->paginate(20)->appends(array_filter(
+                ['environment' => $environment, 'status' => $status, 'q' => $search],
+                fn (string $value) => $value !== ''
+            )),
+            'status' => $status,
+            'search' => $search,
             'counts' => $counts,
             'environment' => $environment,
         ]);
