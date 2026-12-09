@@ -11,10 +11,13 @@ jobs:
     if: >-
       ${{ (github.event_name == 'pull_request' &&
            github.event.pull_request.head.repo.full_name == github.repository &&
-           ((github.base_ref == 'develop' && github.head_ref == 'release/phase-06-development-integration') ||
+           ((github.base_ref == 'develop' &&
+             (github.head_ref == 'release/phase-06-development-integration' ||
+              github.head_ref == 'release/phase-07-alpha2-integration')) ||
             (github.base_ref == 'main' && github.head_ref == 'develop'))) ||
           (github.event_name == 'workflow_dispatch' &&
            (github.ref_name == 'release/phase-06-development-integration' ||
+            github.ref_name == 'release/phase-07-alpha2-integration' ||
             github.ref_name == 'develop' || github.ref_name == 'main') && github.ref_type == 'branch') }}
     timeout-minutes: 20
     runs-on: windows-latest
@@ -122,10 +125,13 @@ jobs:
     if: >-
       ${{ (github.event_name == 'pull_request' &&
            github.event.pull_request.head.repo.full_name == github.repository &&
-           ((github.base_ref == 'develop' && github.head_ref == 'release/phase-06-development-integration') ||
+           ((github.base_ref == 'develop' &&
+             (github.head_ref == 'release/phase-06-development-integration' ||
+              github.head_ref == 'release/phase-07-alpha2-integration')) ||
             (github.base_ref == 'main' && github.head_ref == 'develop'))) ||
           (github.event_name == 'workflow_dispatch' &&
            (github.ref_name == 'release/phase-06-development-integration' ||
+            github.ref_name == 'release/phase-07-alpha2-integration' ||
             github.ref_name == 'develop' || github.ref_name == 'main') && github.ref_type == 'branch') }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
@@ -185,6 +191,7 @@ jobs:
           cd "$lab"
           mkdir -p storage/framework/{cache/data,sessions,views} storage/app/private storage/logs bootstrap/cache
           touch .phase01-isolated
+          touch .phase07-isolated
           git -C "$GITHUB_WORKSPACE" rev-parse HEAD > .phase01-index
           composer install --no-interaction --prefer-dist --no-plugins --no-scripts
           npm ci --ignore-scripts
