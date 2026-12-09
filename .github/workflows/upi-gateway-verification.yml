@@ -13,11 +13,13 @@ jobs:
            github.event.pull_request.head.repo.full_name == github.repository &&
            ((github.base_ref == 'develop' &&
              (github.head_ref == 'release/phase-06-development-integration' ||
-              github.head_ref == 'release/phase-07-alpha2-integration')) ||
+              github.head_ref == 'release/phase-07-alpha2-integration' ||
+              github.head_ref == 'phase-07/next-integration')) ||
             (github.base_ref == 'main' && github.head_ref == 'develop'))) ||
           (github.event_name == 'workflow_dispatch' &&
            (github.ref_name == 'release/phase-06-development-integration' ||
             github.ref_name == 'release/phase-07-alpha2-integration' ||
+            github.ref_name == 'phase-07/next-integration' ||
             github.ref_name == 'develop' || github.ref_name == 'main') && github.ref_type == 'branch') }}
     timeout-minutes: 20
     runs-on: windows-latest
@@ -127,11 +129,13 @@ jobs:
            github.event.pull_request.head.repo.full_name == github.repository &&
            ((github.base_ref == 'develop' &&
              (github.head_ref == 'release/phase-06-development-integration' ||
-              github.head_ref == 'release/phase-07-alpha2-integration')) ||
+              github.head_ref == 'release/phase-07-alpha2-integration' ||
+              github.head_ref == 'phase-07/next-integration')) ||
             (github.base_ref == 'main' && github.head_ref == 'develop'))) ||
           (github.event_name == 'workflow_dispatch' &&
            (github.ref_name == 'release/phase-06-development-integration' ||
             github.ref_name == 'release/phase-07-alpha2-integration' ||
+            github.ref_name == 'phase-07/next-integration' ||
             github.ref_name == 'develop' || github.ref_name == 'main') && github.ref_type == 'branch') }}
     timeout-minutes: 30
     runs-on: ubuntu-latest

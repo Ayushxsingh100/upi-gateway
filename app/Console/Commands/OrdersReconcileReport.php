@@ -22,33 +22,46 @@ class OrdersReconcileReport extends Command
     protected $signature = 'orders:reconcile-report
         {--json : Output the complete diagnostic report as JSON}
         {--limit=50 : Maximum bounded sample rows per diagnostic section (1-500)}
+        {--environment=all : Filter report scope to all, live, or sandbox records}
         {--include-identifiers : Private operator mode: reveal full order_no, event_id, UTR, and provider_txn_id values (handle output as confidential)}';
 
     protected $description = 'Generate a read-only, privacy-preserving CLI reconciliation report (never expose over HTTP)';
 
     public function handle(): int
     {
+        $totalStart = hrtime(true);
         $limit = max(1, min(500, (int) $this->option('limit')));
+        $envFilter = strtolower(trim((string) $this->option('environment')));
+        if (! in_array($envFilter, ['all', Order::LIVE, Order::SANDBOX], true)) {
+            $this->error('Invalid --environment value. Allowed values: all, live, sandbox.');
+
+            return self::INVALID;
+        }
+        $scopedEnv = $envFilter === 'all' ? null : $envFilter;
         $includeIdentifiers = (bool) $this->option('include-identifiers');
         $now = CarbonImmutable::now();
         $graceHours = max(0, (int) config('gateway.late_payment_grace_hours', 24));
+        $timings = [];
 
-        $statusBreakdown = $this->collectStatusCounts();
-        $pendingOrders = $this->collectPendingOrders($limit, $includeIdentifiers);
-        $expiredOrders = $this->collectExpiredOrders($limit, $includeIdentifiers);
-        $postExpiryPaid = $this->collectPostExpiryPaidOrders($limit, $includeIdentifiers);
-        $reviewOrders = $this->collectReviewOrders($limit, $includeIdentifiers);
-        $duplicateUtrs = $this->collectPotentialReferenceCollisions('utr', $limit, $includeIdentifiers);
-        $duplicateProviderTxns = $this->collectPotentialReferenceCollisions('provider_txn_id', $limit, $includeIdentifiers);
-        $customerUtrConflicts = $this->collectCustomerUtrConflicts($limit, $includeIdentifiers);
-        $paidMissingEvidence = $this->collectPaidMissingEvidence($limit, $includeIdentifiers);
-        $allocationDiscrepancies = $this->collectAllocationDiscrepancies($limit, $includeIdentifiers);
-        $paidMissingOutbox = $this->collectPaidMissingOutbox($limit, $includeIdentifiers);
-        $unresolvedOutbox = $this->collectUnresolvedOutbox($now, $limit, $includeIdentifiers);
+        $statusBreakdown = $this->timed('status_counts', $timings, fn () => $this->collectStatusCounts($scopedEnv));
+        $pendingOrders = $this->timed('pending_orders', $timings, fn () => $this->collectPendingOrders($limit, $includeIdentifiers, $scopedEnv));
+        $expiredOrders = $this->timed('expired_orders', $timings, fn () => $this->collectExpiredOrders($limit, $includeIdentifiers, $scopedEnv));
+        $postExpiryPaid = $this->timed('post_expiry_paid_orders', $timings, fn () => $this->collectPostExpiryPaidOrders($limit, $includeIdentifiers, $scopedEnv));
+        $reviewOrders = $this->timed('review_orders', $timings, fn () => $this->collectReviewOrders($limit, $includeIdentifiers, $scopedEnv));
+        $duplicateUtrs = $this->timed('potential_utr_collisions', $timings, fn () => $this->collectPotentialReferenceCollisions('utr', $limit, $includeIdentifiers, $scopedEnv));
+        $duplicateProviderTxns = $this->timed('potential_provider_txn_collisions', $timings, fn () => $this->collectPotentialReferenceCollisions('provider_txn_id', $limit, $includeIdentifiers, $scopedEnv));
+        $customerUtrConflicts = $this->timed('review_customer_utr_conflicts', $timings, fn () => $this->collectCustomerUtrConflicts($limit, $includeIdentifiers, $scopedEnv));
+        $paidMissingEvidence = $this->timed('paid_missing_evidence', $timings, fn () => $this->collectPaidMissingEvidence($limit, $includeIdentifiers, $scopedEnv));
+        $allocationDiscrepancies = $this->timed('allocation_discrepancies', $timings, fn () => $this->collectAllocationDiscrepancies($limit, $includeIdentifiers, $scopedEnv));
+        $paidMissingOutbox = $this->timed('paid_missing_outbox', $timings, fn () => $this->collectPaidMissingOutbox($limit, $includeIdentifiers, $scopedEnv));
+        $unresolvedOutbox = $this->timed('unresolved_or_due_outbox', $timings, fn () => $this->collectUnresolvedOutbox($now, $limit, $includeIdentifiers, $scopedEnv));
+
+        $totalElapsedMs = round((hrtime(true) - $totalStart) / 1e6, 2);
 
         $report = [
             'generated_at' => $now->toIso8601String(),
             'read_only' => true,
+            'environment_filter' => $envFilter,
             'privacy' => [
                 'sensitive_identifiers_masked' => ! $includeIdentifiers,
                 'sensitive_identifiers_included' => $includeIdentifiers,
@@ -61,6 +74,12 @@ class OrdersReconcileReport extends Command
             'snapshot_consistency' => [
                 'atomic_snapshot' => false,
                 'note' => 'Queries run sequentially without a single point-in-time snapshot and may reflect slightly different moments during concurrent database writes.',
+            ],
+            'diagnostics' => [
+                'environment_filter' => $envFilter,
+                'section_timings_ms' => $timings,
+                'total_elapsed_ms' => $totalElapsedMs,
+                'peak_memory_mb' => round(memory_get_peak_usage(true) / 1048576, 2),
             ],
             'late_payment_grace_hours' => $graceHours,
             'status_counts' => $statusBreakdown,
@@ -75,6 +94,7 @@ class OrdersReconcileReport extends Command
             'post_expiry_paid_orders' => $postExpiryPaid,
             'review_orders_awaiting_merchant_check' => $reviewOrders,
             'conflicting_references' => [
+                'potential_collision_explanation' => 'Potential collisions group identical non-empty references across orders without assuming upstream uniqueness or inferring double financial credit. Cross-provider and cross-environment collisions are common when distinct providers or sandbox fixtures emit similar format strings; same-provider collisions across local accounts may reflect duplicate settlement references or shared upstream MIDs and must be verified with provider-side statements before taking financial action.',
                 'potential_utr_collisions' => $duplicateUtrs,
                 'potential_provider_txn_collisions' => $duplicateProviderTxns,
                 'review_customer_utr_matching_paid' => $customerUtrConflicts,
@@ -98,9 +118,9 @@ class OrdersReconcileReport extends Command
             if ($includeIdentifiers) {
                 $this->warn('SECURITY WARNING: --include-identifiers enabled; unmasked financial references emitted. Handle as confidential.');
             }
-            $this->info('UPI Gateway Read-Only Reconciliation Report ('.$report['generated_at'].')');
-            $this->line('Totals -> Live: '.$statusBreakdown['totals_by_environment']['live']
-                .' | Sandbox: '.$statusBreakdown['totals_by_environment']['sandbox']
+            $this->info('UPI Gateway Read-Only Reconciliation Report ('.$report['generated_at'].', scope='.$envFilter.')');
+            $this->line('Totals -> Live: '.$statusBreakdown['totals_by_environment'][Order::LIVE]
+                .' | Sandbox: '.$statusBreakdown['totals_by_environment'][Order::SANDBOX]
                 .' | Overall: '.$statusBreakdown['totals_by_environment']['overall']);
             $this->line('Pending: '.$pendingOrders['total_matching'].' (shown '.$pendingOrders['returned'].')'
                 .' | Expired: '.$expiredOrders['total_matching'].' (shown '.$expiredOrders['returned'].')'
@@ -114,18 +134,25 @@ class OrdersReconcileReport extends Command
                 .' | Allocation discrepancies: '.$allocationDiscrepancies['total_matching']
                 .' | Paid missing outbox: '.$paidMissingOutbox['total_matching']
                 .' | Unresolved/due outbox: '.$unresolvedOutbox['total_matching']);
-            $this->line('Upstream provider totals: UNKNOWN (local database state only). Note: sequential non-atomic snapshot.');
+            $this->line('Elapsed: '.$totalElapsedMs.'ms | Peak Memory: '.$report['diagnostics']['peak_memory_mb'].'MB | Upstream provider totals: UNKNOWN (sequential non-atomic read)');
         }
 
         return self::SUCCESS;
     }
 
-    /**
-     * Collect exact status totals split cleanly between live and sandbox environments.
-     */
-    private function collectStatusCounts(): array
+    private function timed(string $name, array &$timings, callable $fn): mixed
+    {
+        $start = hrtime(true);
+        $result = $fn();
+        $timings[$name] = round((hrtime(true) - $start) / 1e6, 2);
+
+        return $result;
+    }
+
+    private function collectStatusCounts(?string $scopedEnv): array
     {
         $rows = DB::table('orders')
+            ->when($scopedEnv !== null, fn ($q) => $q->where('environment', $scopedEnv))
             ->selectRaw('environment, status, COUNT(*) AS total')
             ->groupBy('environment', 'status')
             ->orderBy('environment')
@@ -151,24 +178,23 @@ class OrdersReconcileReport extends Command
             }
         }
 
-        $overall = array_sum($envTotals);
-
         return [
             'rows' => $flat,
             'by_environment' => $byEnvironment,
             'totals_by_environment' => [
                 Order::LIVE => $envTotals[Order::LIVE],
                 Order::SANDBOX => $envTotals[Order::SANDBOX],
-                'overall' => $overall,
+                'overall' => array_sum($envTotals),
             ],
         ];
     }
 
-    private function collectPendingOrders(int $limit, bool $includeIdentifiers): array
+    private function collectPendingOrders(int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $base = Order::query()
             ->leftJoin('payment_accounts AS pa', 'pa.id', '=', 'orders.payment_account_id')
-            ->where('orders.status', Order::PENDING);
+            ->where('orders.status', Order::PENDING)
+            ->when($scopedEnv !== null, fn ($q) => $q->where('orders.environment', $scopedEnv));
 
         $total = (int) (clone $base)->count('orders.id');
         $items = (clone $base)
@@ -197,11 +223,12 @@ class OrdersReconcileReport extends Command
         return $this->boundedSection($total, $items, $limit);
     }
 
-    private function collectExpiredOrders(int $limit, bool $includeIdentifiers): array
+    private function collectExpiredOrders(int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $base = Order::query()
             ->leftJoin('payment_accounts AS pa', 'pa.id', '=', 'orders.payment_account_id')
-            ->where('orders.status', Order::EXPIRED);
+            ->where('orders.status', Order::EXPIRED)
+            ->when($scopedEnv !== null, fn ($q) => $q->where('orders.environment', $scopedEnv));
 
         $total = (int) (clone $base)->count('orders.id');
         $items = (clone $base)
@@ -230,11 +257,7 @@ class OrdersReconcileReport extends Command
         return $this->boundedSection($total, $items, $limit);
     }
 
-    /**
-     * Separate automated live provider recoveries after original expiry from manual overrides,
-     * customer UTR reviews, Sandbox simulations, or incomplete-evidence post-expiry records.
-     */
-    private function collectPostExpiryPaidOrders(int $limit, bool $includeIdentifiers): array
+    private function collectPostExpiryPaidOrders(int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $verifiable = PaymentAccount::STATUS_VERIFIABLE_PROVIDERS;
 
@@ -242,6 +265,7 @@ class OrdersReconcileReport extends Command
             ->join('payment_accounts AS pa', 'pa.id', '=', 'o.payment_account_id')
             ->where('o.status', Order::PAID)
             ->where('o.environment', Order::LIVE)
+            ->when($scopedEnv === Order::SANDBOX, fn ($q) => $q->whereRaw('1 = 0'))
             ->where('o.verified_by', 'provider')
             ->whereIn('pa.provider', $verifiable)
             ->whereNotNull('o.paid_at')
@@ -281,6 +305,7 @@ class OrdersReconcileReport extends Command
         $otherQuery = DB::table('orders AS o')
             ->leftJoin('payment_accounts AS pa', 'pa.id', '=', 'o.payment_account_id')
             ->where('o.status', Order::PAID)
+            ->when($scopedEnv !== null, fn ($q) => $q->where('o.environment', $scopedEnv))
             ->whereNotNull('o.paid_at')
             ->whereRaw('o.paid_at > COALESCE(o.original_expires_at, o.expires_at)')
             ->where(function ($q) use ($verifiable) {
@@ -342,16 +367,13 @@ class OrdersReconcileReport extends Command
         ];
     }
 
-    /**
-     * Surface repeated UTR or provider_txn_id values strictly as potential reference
-     * collisions rather than confirmed duplicate financial credits.
-     */
-    private function collectPotentialReferenceCollisions(string $column, int $limit, bool $includeIdentifiers): array
+    private function collectPotentialReferenceCollisions(string $column, int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $providerExpr = "COALESCE(pa.provider, CASE WHEN o.environment = 'sandbox' THEN 'sandbox' ELSE 'unknown' END)";
 
         $grouped = fn (): Builder => DB::table('orders AS o')
             ->leftJoin('payment_accounts AS pa', 'pa.id', '=', 'o.payment_account_id')
+            ->when($scopedEnv !== null, fn ($q) => $q->where('o.environment', $scopedEnv))
             ->whereNotNull("o.{$column}")
             ->where("o.{$column}", '!=', '')
             ->selectRaw("o.{$column} AS ref_value")
@@ -399,11 +421,12 @@ class OrdersReconcileReport extends Command
         return $this->boundedSection($totalGroups, $items, $limit);
     }
 
-    private function collectReviewOrders(int $limit, bool $includeIdentifiers): array
+    private function collectReviewOrders(int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $base = DB::table('orders AS o')
             ->leftJoin('payment_accounts AS pa', 'pa.id', '=', 'o.payment_account_id')
-            ->where('o.status', Order::REVIEW);
+            ->where('o.status', Order::REVIEW)
+            ->when($scopedEnv !== null, fn ($q) => $q->where('o.environment', $scopedEnv));
 
         $total = (int) (clone $base)->count('o.id');
         $items = (clone $base)
@@ -431,7 +454,7 @@ class OrdersReconcileReport extends Command
         return $this->boundedSection($total, $items, $limit);
     }
 
-    private function collectCustomerUtrConflicts(int $limit, bool $includeIdentifiers): array
+    private function collectCustomerUtrConflicts(int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $base = DB::table('orders AS r')
             ->join('orders AS p', function ($join) {
@@ -439,6 +462,7 @@ class OrdersReconcileReport extends Command
                     ->on('p.id', '!=', 'r.id');
             })
             ->where('r.status', Order::REVIEW)
+            ->when($scopedEnv !== null, fn ($q) => $q->where('r.environment', $scopedEnv))
             ->whereNotNull('r.customer_utr')
             ->where('r.customer_utr', '!=', '')
             ->where('p.status', Order::PAID);
@@ -469,11 +493,12 @@ class OrdersReconcileReport extends Command
         return $this->boundedSection($total, $items, $limit);
     }
 
-    private function collectPaidMissingEvidence(int $limit, bool $includeIdentifiers): array
+    private function collectPaidMissingEvidence(int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $base = DB::table('orders AS o')
             ->leftJoin('payment_accounts AS pa', 'pa.id', '=', 'o.payment_account_id')
             ->where('o.status', Order::PAID)
+            ->when($scopedEnv !== null, fn ($q) => $q->where('o.environment', $scopedEnv))
             ->where(function ($q) {
                 $q->whereNull('o.verified_by')
                     ->orWhere(function ($q2) {
@@ -508,10 +533,11 @@ class OrdersReconcileReport extends Command
         return $this->boundedSection($total, $items, $limit);
     }
 
-    private function collectAllocationDiscrepancies(int $limit, bool $includeIdentifiers): array
+    private function collectAllocationDiscrepancies(int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $base = DB::table('orders AS o')
             ->leftJoin('payment_accounts AS pa', 'pa.id', '=', 'o.payment_account_id')
+            ->when($scopedEnv !== null, fn ($q) => $q->where('o.environment', $scopedEnv))
             ->where(function ($q) {
                 $q->where(function ($live) {
                     $live->where('o.environment', Order::LIVE)
@@ -551,13 +577,14 @@ class OrdersReconcileReport extends Command
         return $this->boundedSection($total, $items, $limit);
     }
 
-    private function collectPaidMissingOutbox(int $limit, bool $includeIdentifiers): array
+    private function collectPaidMissingOutbox(int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $base = DB::table('orders AS o')
             ->leftJoin('webhook_outbox AS w', function ($join) {
                 $join->on('w.order_id', '=', 'o.id')->where('w.event', '=', 'order.paid');
             })
             ->where('o.status', Order::PAID)
+            ->when($scopedEnv !== null, fn ($q) => $q->where('o.environment', $scopedEnv))
             ->whereNull('w.id');
 
         $total = (int) (clone $base)->count('o.id');
@@ -576,9 +603,10 @@ class OrdersReconcileReport extends Command
         return $this->boundedSection($total, $items, $limit);
     }
 
-    private function collectUnresolvedOutbox(CarbonImmutable $now, int $limit, bool $includeIdentifiers): array
+    private function collectUnresolvedOutbox(CarbonImmutable $now, int $limit, bool $includeIdentifiers, ?string $scopedEnv): array
     {
         $base = WebhookOutbox::query()
+            ->when($scopedEnv !== null, fn ($q) => $q->where('environment', $scopedEnv))
             ->whereNull('delivered_at')
             ->where(function ($q) use ($now) {
                 $q->whereIn('status', ['failed', 'blocked'])
