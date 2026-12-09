@@ -89,13 +89,13 @@ offline artisan migrate --force --no-interaction
 offline artisan migrate:rollback --step=3 --force --no-interaction
 offline artisan migrate --force --no-interaction
 offline "$source_dir/engineering/phase-01/tests/smoke.php" "$lab"
+offline "$source_dir/engineering/phase-07/tests/run.php" "$lab" --phase7-only
 offline "$source_dir/engineering/phase-01/tests/run.php" "$lab" --phase11 --mysql
 offline "$source_dir/engineering/phase-01/tests/installer-hardening.php" "$lab"
 for scenario in idempotency webhook rotation write-limit; do
     offline "$source_dir/engineering/phase-01.1/concurrency/$scenario.php" "$lab"
 done
 offline "$source_dir/engineering/phase-01.1/tests/dependency-bounded.php" "$lab"
-offline "$source_dir/engineering/phase-07/tests/run.php" "$lab" --phase7-only
 offline "$source_dir/engineering/phase-07/tests/benchmark-and-recovery.php" "$lab"
 UPI_CANDIDATE_ROOT="$lab" node --test \
     "$source_dir/engineering/phase-01/tests/fixtures.test.mjs" \
