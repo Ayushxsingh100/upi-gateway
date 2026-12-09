@@ -92,6 +92,12 @@ if (!existsSync(join(worktree, 'vendor', 'autoload.php'))) {
 const gitHead = spawnSync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
 if (gitHead.status !== 0) throw new Error('Candidate worktree is not a valid Git checkout.');
 const actualSha = gitHead.stdout.trim();
+const gitTree = spawnSync('git', ['-C', worktree, 'rev-parse', 'HEAD^{tree}'], { encoding: 'utf8', windowsHide: true }).stdout.trim();
+const gitDirty = spawnSync('git', ['-C', worktree, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8', windowsHide: true }).stdout.trim();
+const workingTreeClean = gitDirty.length === 0;
+if (!workingTreeClean && !opts['allow-dirty']) {
+  throw new Error('Refusing candidate worktree with uncommitted tracked edits (pass --allow-dirty explicitly if intended):\n' + gitDirty);
+}
 if (opts['candidate-sha'] && actualSha !== opts['candidate-sha']) {
   throw new Error(`Candidate SHA mismatch: expected ${opts['candidate-sha']}, got ${actualSha}`);
 }
@@ -137,6 +143,8 @@ const env = {
 const invoke = (cmd, args, cmdOpts = {}) => spawnSync(cmd, args, { cwd: worktree, env, encoding: 'utf8', windowsHide: true, timeout: 360000, ...cmdOpts });
 const results = {
   candidate_sha: actualSha,
+  source_tree_hash: gitTree,
+  working_tree_clean: workingTreeClean,
   php_binary: php,
   mysql_bin_dir: mysqlBin,
   network_isolation: {
@@ -223,6 +231,7 @@ try {
   for (const scenario of ['idempotency', 'webhook', 'rotation', 'write-limit']) {
     step('concurrency_' + scenario, [join(worktree, 'engineering/phase-01.1/concurrency/' + scenario + '.php'), worktree], true);
   }
+  step('concurrency_payment_verification_race', [join(worktree, 'engineering/phase-07/concurrency/payment-verification-race.php'), worktree], true);
   step('dependency_bounded', [join(worktree, 'engineering/phase-01.1/tests/dependency-bounded.php'), worktree]);
 
   const benchPath = join(evDir, 'benchmarks.json');
@@ -235,17 +244,23 @@ try {
     nodeStep('node_dependency_original', [join(opts['phase01-lab'], 'engineering/phase-01.1/tests/dependency.test.mjs')]);
   }
 
-  // Backup & restore rehearsal (matching APP_KEY decryption verification)
+  // Backup & restore rehearsal (all 9 required financial/audit record classes + APP_KEY decryption verification)
   const seedOut = step('seed_dr', ['-r', `
     require '${worktree.replaceAll('\\', '/')}/vendor/autoload.php';
     $app = require '${worktree.replaceAll('\\', '/')}/bootstrap/app.php';
     $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap();
     $u = App\\Models\\User::create(['name'=>'DR Owner','email'=>'dr@example.invalid','password'=>'Synthetic-DR-Pass-1!']);
+    $u->forceFill(['webhook_secret'=>'whsec_synthetic_dr_00001'])->save();
     $a = new App\\Models\\PaymentAccount;
     $a->forceFill(['user_id'=>$u->id,'provider'=>'manual','label'=>'DR Account','upi_id'=>'dr@invalid','payee_name'=>'DR Payee','credentials'=>['stage_secret'=>'CANARY-DR-SECRET-99'],'is_active'=>true])->save();
     $o = app(App\\Services\\OrderService::class)->create($u,['amount'=>'42.50','client_order_id'=>'dr-order-1'],App\\Models\\Order::SANDBOX);
     app(App\\Services\\OrderService::class)->simulateSandbox($o,'success');
-    echo json_encode(['order_no'=>$o->order_no,'account_id'=>$a->id]);
+    $ob = Illuminate\\Support\\Facades\\DB::table('webhook_outbox')->where('order_id',$o->id)->first();
+    Illuminate\\Support\\Facades\\DB::table('order_idempotency_keys')->insert(['user_id'=>$u->id,'environment'=>'sandbox','request_key'=>'dr-idem-key-1','request_digest'=>hash('sha256','dr-idem-body'),'order_id'=>$o->id]);
+    $logId = Illuminate\\Support\\Facades\\DB::table('webhook_logs')->insertGetId(['order_id'=>$o->id,'event'=>$ob->event,'event_id'=>$ob->event_id,'url'=>'https://receiver.example.invalid/dr','payload'=>$ob->payload,'response_code'=>200,'success'=>true,'attempt'=>1,'created_at'=>now(),'updated_at'=>now()]);
+    Illuminate\\Support\\Facades\\DB::table('archived_webhook_logs')->insert(['id'=>$logId,'order_id'=>$o->id,'event'=>$ob->event,'event_id'=>$ob->event_id,'url'=>'https://receiver.example.invalid/dr','payload'=>$ob->payload,'response_code'=>200,'success'=>true,'attempt'=>1,'created_at'=>now(),'updated_at'=>now()]);
+    Illuminate\\Support\\Facades\\DB::table('archived_webhook_payloads')->insert(['event_id'=>$ob->event_id,'order_id'=>$o->id,'payload'=>$ob->payload,'archived_at'=>now()]);
+    echo json_encode(['order_no'=>$o->order_no,'account_id'=>$a->id,'user_id'=>$u->id,'event_id'=>$ob->event_id]);
   `]);
   const drSeed = JSON.parse(seedOut.trim());
   const dumpStart = Date.now();
@@ -263,10 +278,19 @@ try {
     require '${worktree.replaceAll('\\', '/')}/vendor/autoload.php';
     $app = require '${worktree.replaceAll('\\', '/')}/bootstrap/app.php';
     $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap();
+    $u = App\\Models\\User::findOrFail(${drSeed.user_id});
     $o = App\\Models\\Order::where('order_no', '${drSeed.order_no}')->firstOrFail();
     $a = App\\Models\\PaymentAccount::findOrFail(${drSeed.account_id});
     if ($o->status !== 'paid' || ($a->credentials['stage_secret'] ?? null) !== 'CANARY-DR-SECRET-99') exit(4);
-    echo json_encode(['status'=>$o->status,'amount'=>$o->amount,'outbox'=>Illuminate\\Support\\Facades\\DB::table('webhook_outbox')->count(),'migrations'=>Illuminate\\Support\\Facades\\DB::table('migrations')->count()]);
+    if ($u->webhook_secret !== 'whsec_synthetic_dr_00001') exit(5);
+    $idem = Illuminate\\Support\\Facades\\DB::table('order_idempotency_keys')->where('order_id',$o->id)->count();
+    $outbox = Illuminate\\Support\\Facades\\DB::table('webhook_outbox')->where('order_id',$o->id)->count();
+    $logs = Illuminate\\Support\\Facades\\DB::table('webhook_logs')->where('order_id',$o->id)->count();
+    $archLogs = Illuminate\\Support\\Facades\\DB::table('archived_webhook_logs')->where('order_id',$o->id)->count();
+    $archPayloads = Illuminate\\Support\\Facades\\DB::table('archived_webhook_payloads')->where('event_id','${drSeed.event_id}')->count();
+    $migs = Illuminate\\Support\\Facades\\DB::table('migrations')->count();
+    if ($idem < 1 || $outbox < 1 || $logs < 1 || $archLogs < 1 || $archPayloads < 1 || $migs < 28) exit(6);
+    echo json_encode(['merchant_id'=>$u->id,'status'=>$o->status,'amount'=>$o->amount,'payment_account_id'=>$a->id,'idempotency_keys'=>$idem,'outbox'=>$outbox,'webhook_logs'=>$logs,'archived_logs'=>$archLogs,'archived_payloads'=>$archPayloads,'migrations'=>$migs]);
   `]);
   const drReport = { dump_ms: dumpMs, restore_ms: restMs, dump_bytes: Buffer.byteLength(dumpRes.stdout), verified: JSON.parse(verOut.trim()) };
   writeFileSync(join(evDir, 'dr-rehearsal.json'), JSON.stringify(drReport, null, 2) + '\n');
