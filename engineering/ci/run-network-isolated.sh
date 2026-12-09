@@ -4,6 +4,7 @@ set -euo pipefail
 source_dir="$(pwd -P)"
 lab="$source_dir/.local-snapshot/phase-01/worktree"
 test -f "$lab/.phase01-isolated"
+test -f "$lab/.phase07-isolated"
 test ! -e "$lab/.env"
 test "$DB_HOST" = 127.0.0.1
 test "$DB_DATABASE" = phase01_c0dec0dec0de
@@ -88,11 +89,16 @@ offline artisan migrate --force --no-interaction
 offline artisan migrate:rollback --step=3 --force --no-interaction
 offline artisan migrate --force --no-interaction
 offline "$source_dir/engineering/phase-01/tests/smoke.php" "$lab"
+offline "$source_dir/engineering/phase-07/tests/run.php" "$lab" --phase7-only
 offline "$source_dir/engineering/phase-01/tests/run.php" "$lab" --phase11 --mysql
 offline "$source_dir/engineering/phase-01/tests/installer-hardening.php" "$lab"
 for scenario in idempotency webhook rotation write-limit; do
     offline "$source_dir/engineering/phase-01.1/concurrency/$scenario.php" "$lab"
 done
 offline "$source_dir/engineering/phase-01.1/tests/dependency-bounded.php" "$lab"
-node --test "$source_dir/engineering/phase-01/tests/fixtures.test.mjs" "$source_dir/engineering/phase-01.1/tests/dependency.test.mjs"
+offline "$source_dir/engineering/phase-07/tests/benchmark-and-recovery.php" "$lab"
+UPI_CANDIDATE_ROOT="$lab" node --test \
+    "$source_dir/engineering/phase-01/tests/fixtures.test.mjs" \
+    "$source_dir/engineering/phase-01.1/tests/dependency.test.mjs" \
+    "$source_dir/engineering/phase-07/tests/dependency-lock.test.mjs"
 OFFLINE_TESTS
