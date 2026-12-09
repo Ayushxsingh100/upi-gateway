@@ -459,4 +459,53 @@ return [
         same(true, $memDeltaMb < 32.0, 'Bounded memory delta exceeded: '.$memDeltaMb.'MB');
         Http::assertNothingSent();
     }),
+
+    'FIN-12' => inTransaction(function (OrderService $service): void {
+        // Environment filtering (--environment=live|sandbox|all) and invalid-option rejection.
+        $owner = merchant('fin-env-filter');
+        account($owner, ['provider' => 'manual', 'daily_limit' => null]);
+        $livePending = $service->create($owner, ['amount' => '21.00', 'client_order_id' => 'env-live-1'], Order::LIVE);
+        Order::whereKey($livePending->id)->update(['expires_at' => now()->subMinute()]);
+        $sbPending = $service->create($owner, ['amount' => '22.00', 'client_order_id' => 'env-sb-1'], Order::SANDBOX);
+        Order::whereKey($sbPending->id)->update(['expires_at' => now()->subMinute()]);
+
+        same(0, Artisan::call('orders:reconcile-report', ['--json' => true, '--environment' => 'live']));
+        $liveReport = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
+        same('live', $liveReport['diagnostics']['environment_filter']);
+        same(1, $liveReport['status_counts']['totals_by_environment'][Order::LIVE]);
+        same(0, $liveReport['status_counts']['totals_by_environment'][Order::SANDBOX]);
+        same(1, $liveReport['pending_orders']['total_matching']);
+        same('live', $liveReport['pending_orders']['items'][0]['environment']);
+
+        same(0, Artisan::call('orders:reconcile-report', ['--json' => true, '--environment' => 'sandbox']));
+        $sbReport = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
+        same('sandbox', $sbReport['diagnostics']['environment_filter']);
+        same(0, $sbReport['status_counts']['totals_by_environment'][Order::LIVE]);
+        same(1, $sbReport['status_counts']['totals_by_environment'][Order::SANDBOX]);
+        same(1, $sbReport['pending_orders']['total_matching']);
+        same('sandbox', $sbReport['pending_orders']['items'][0]['environment']);
+
+        same(2, Artisan::call('orders:reconcile-report', ['--json' => true, '--environment' => 'staging']));
+        Http::assertNothingSent();
+    }),
+
+    'FIN-13' => inTransaction(function (): void {
+        // Query execution diagnostics timings, peak memory, and collision explanation fields.
+        same(0, Artisan::call('orders:reconcile-report', ['--json' => true]));
+        $report = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
+        $diag = $report['diagnostics'] ?? [];
+        foreach ([
+            'status_counts', 'pending_orders', 'expired_orders', 'post_expiry_paid_orders',
+            'review_orders', 'potential_utr_collisions', 'potential_provider_txn_collisions',
+            'review_customer_utr_conflicts', 'paid_missing_evidence', 'allocation_discrepancies',
+            'paid_missing_outbox', 'unresolved_or_due_outbox',
+        ] as $section) {
+            same(true, isset($diag['section_timings_ms'][$section]) && is_numeric($diag['section_timings_ms'][$section]), 'Missing timing for '.$section);
+        }
+        same(true, isset($diag['total_elapsed_ms']) && is_numeric($diag['total_elapsed_ms']));
+        same(true, isset($diag['peak_memory_mb']) && is_numeric($diag['peak_memory_mb']) && $diag['peak_memory_mb'] > 0);
+        same(true, is_string($report['conflicting_references']['potential_collision_explanation'] ?? null));
+        same(true, str_contains($report['conflicting_references']['potential_collision_explanation'], 'inferring double financial credit'));
+        Http::assertNothingSent();
+    }),
 ];

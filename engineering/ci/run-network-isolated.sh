@@ -95,6 +95,7 @@ offline "$source_dir/engineering/phase-01/tests/installer-hardening.php" "$lab"
 for scenario in idempotency webhook rotation write-limit; do
     offline "$source_dir/engineering/phase-01.1/concurrency/$scenario.php" "$lab"
 done
+offline "$source_dir/engineering/phase-07/concurrency/payment-verification-race.php" "$lab"
 offline "$source_dir/engineering/phase-01.1/tests/dependency-bounded.php" "$lab"
 offline "$source_dir/engineering/phase-07/tests/benchmark-and-recovery.php" "$lab"
 UPI_CANDIDATE_ROOT="$lab" node --test \

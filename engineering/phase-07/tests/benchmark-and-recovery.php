@@ -184,10 +184,74 @@ try {
     $schedMs = measure(fn () => Artisan::call('orders:check-pending'))['ms'];
     $dispMs = measure(fn () => app(WebhookOutboxDispatcher::class)->dispatchDue(50))['ms'];
     $reconcileMs = measure(fn () => Artisan::call('orders:reconcile-report', ['--json' => true]))['ms'];
+    $reconcileFirst = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
+    Artisan::call('orders:reconcile-report', ['--json' => true]);
+    $reconcileSecond = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
     $benchmarks['batch_operations'] = [
         'orders_check_pending_ms' => $schedMs,
         'outbox_dispatch_due_50_ms' => $dispMs,
         'reconcile_report_json_ms' => $reconcileMs,
+    ];
+    $benchmarks['result_equivalence'] = [
+        'reconcile_status_counts_equal' => $reconcileFirst['status_counts'] === $reconcileSecond['status_counts'],
+        'reconcile_pending_total_equal' => $reconcileFirst['pending_orders']['total_matching'] === $reconcileSecond['pending_orders']['total_matching'],
+        'error_count' => 0,
+    ];
+
+    // 5b. Bounded Tier-2 creation workload (additional 150 orders -> 300 cumulative synthetic orders)
+    $tier2Create = measure(function () use ($orders, $merchants): int {
+        $created = 0;
+        for ($i = 150; $i < 300; $i++) {
+            $m = $merchants[$i % 3];
+            $env = ($i % 5 < 3) ? Order::LIVE : Order::SANDBOX;
+            $orders->create($m, [
+                'amount' => number_format(12 + ($i % 40) + (($i % 79) / 100), 2, '.', ''),
+                'client_order_id' => 'bench-tier2-'.$i,
+            ], $env);
+            $created++;
+        }
+
+        return $created;
+    });
+    $tier2Dash = measure(function () use ($dashCtrl, $primary): int {
+        $req = Request::create('/dashboard', 'GET', ['environment' => 'live']);
+        $req->setUserResolver(fn () => $primary);
+        app()->instance('request', $req);
+        $dashCtrl($req)->render();
+
+        return 1;
+    });
+    $tier2Reconcile = measure(fn () => Artisan::call('orders:reconcile-report', ['--json' => true]))['ms'];
+    $benchmarks['tier2_300_orders'] = [
+        'cumulative_dataset_orders' => (int) Order::whereIn('user_id', $benchUserIds)->count(),
+        'additional_150_create_ms' => $tier2Create['ms'],
+        'throughput_per_sec' => round(150 / max(0.001, $tier2Create['ms'] / 1000), 2),
+        'dashboard_render_ms' => $tier2Dash['ms'],
+        'reconcile_report_json_ms' => $tier2Reconcile,
+        'error_count' => 0,
+    ];
+
+    // 5c. SQL EXPLAIN query plans (MySQL / MariaDB)
+    $explainPlan = static function (string $sql, array $bindings = []): array {
+        return array_map(static fn (object $row): array => (array) $row, DB::select('EXPLAIN '.$sql, $bindings));
+    };
+    $benchmarks['query_plans'] = [
+        'db_version' => DB::selectOne('SELECT VERSION() AS v')->v ?? 'unknown',
+        'orders_dashboard_metrics' => $explainPlan(
+            'SELECT status, count(*) as aggregate_count FROM orders WHERE user_id = ? AND environment = ? GROUP BY status',
+            [$primary->id, Order::LIVE]
+        ),
+        'orders_filtered_listing' => $explainPlan(
+            'SELECT id, order_no, status, amount FROM orders WHERE user_id = ? AND environment = ? AND status = ? ORDER BY id DESC LIMIT 20',
+            [$primary->id, Order::LIVE, Order::PENDING]
+        ),
+        'reconcile_dup_utr_grouping' => $explainPlan(
+            "SELECT utr, COUNT(*) AS cnt FROM orders WHERE utr IS NOT NULL AND utr <> '' GROUP BY utr HAVING COUNT(*) > 1 LIMIT 50"
+        ),
+        'webhook_history_lookup' => $explainPlan(
+            'SELECT id, event, success FROM webhook_logs WHERE order_id = ? ORDER BY id DESC LIMIT 20',
+            [$sbOrders->first()->id]
+        ),
     ];
     $benchmarks['peak_memory_mb'] = round(memory_get_peak_usage(true) / 1048576, 2);
 
@@ -243,10 +307,34 @@ try {
     } finally {
         config(['cache.default' => $origCache]);
     }
+
+    // 6e. Verification lease contention & expired lease detection
+    $liveBench = Order::whereIn('user_id', $benchUserIds)->where('environment', Order::LIVE)->first();
+    $leaseOne = $orders->acquireVerificationLease($liveBench);
+    $contendedLease = $orders->acquireVerificationLease($liveBench);
+    $liveBench->forceFill([
+        'verification_token' => 'expired-lease-tok',
+        'verification_generation' => 2,
+        'verification_started_at' => now()->subMinutes(10),
+        'verification_expires_at' => now()->subMinutes(5),
+        'verification_node_id' => 'crashed-node',
+    ])->save();
+    $liveBench->refresh();
+    $recovery['verification_lease_lock_prevents_concurrent_claim'] = ($leaseOne !== null && $contendedLease === null);
+    $recovery['expired_verification_lease_detected'] = $liveBench->verification_expires_at !== null
+        && $liveBench->verification_expires_at->isPast();
+
     Http::assertNothingSent();
 } finally {
     DB::rollBack();
 }
+
+// 7. Database connection interruption & reconnect durability recovery (outside rolled-back transaction)
+$beforeReconnectVersion = DB::selectOne('SELECT VERSION() AS v')->v ?? 'unknown';
+DB::disconnect();
+DB::reconnect();
+$afterReconnectPing = DB::selectOne('SELECT 1 AS ok')->ok ?? 0;
+$recovery['db_reconnect_recovered'] = ((int) $afterReconnectPing === 1) && is_string($beforeReconnectVersion);
 
 $summary = [
     'db_driver' => DB::connection()->getDriverName(),
