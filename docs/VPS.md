@@ -61,6 +61,7 @@ root /var/www/upi-gateway/public;
 index index.php;
 
 location / { try_files $uri $uri/ /index.php?$query_string; }
+location = /favicon.ico { try_files $uri =204; access_log off; log_not_found off; }
 location ~ ^/(index|install)\.php$ {
     include snippets/fastcgi-php.conf;
     fastcgi_pass unix:/run/php/upi-gateway.sock;

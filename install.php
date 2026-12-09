@@ -19,7 +19,7 @@ if (version_compare(PHP_VERSION, '8.2.0', '<')) {
     error_log('[UPI Gateway installer] Server readiness check failed: unsupported PHP version '.PHP_VERSION);
     http_response_code(500);
     header('Content-Type: text/html; charset=utf-8');
-    echo '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Installation readiness</title></head><body style="font-family:sans-serif;padding:2rem;background:#f8fafc;color:#0f172a;text-align:center;">';
+    echo '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Installation readiness</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%234f46e5%27/%3E%3Cpath d=%27M18 5 8 18h7l-1 9 10-13h-7z%27 fill=%27white%27/%3E%3C/svg%3E"></head><body style="font-family:sans-serif;padding:2rem;background:#f8fafc;color:#0f172a;text-align:center;">';
     echo '<main style="max-width:30rem;margin:10vh auto;background:white;padding:2rem;border:1px solid #e2e8f0;border-radius:1rem;"><h1>Setup not ready</h1>';
     echo '<p style="color:#64748b;line-height:1.5;">Your server is not ready for installation. Please contact your hosting administrator.</p></main>';
     echo '</body></html>';
@@ -197,7 +197,7 @@ if (session_status() === PHP_SESSION_NONE) {
         error_log('[UPI Gateway installer] Native session could not be started with the configured or private application session storage.');
         http_response_code(503);
         header('Content-Type: text/html; charset=utf-8');
-        echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup unavailable</title></head><body><h1>Setup unavailable</h1><p>The installer could not start a secure session. Please verify the hosting account can write to the private storage/framework/sessions directory.</p></body></html>';
+        echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup unavailable</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%234f46e5%27/%3E%3Cpath d=%27M18 5 8 18h7l-1 9 10-13h-7z%27 fill=%27white%27/%3E%3C/svg%3E"></head><body><h1>Setup unavailable</h1><p>The installer could not start a secure session. Please verify the hosting account can write to the private storage/framework/sessions directory.</p></body></html>';
 
         return;
     }
@@ -245,6 +245,7 @@ if ($alreadyInstalled && ! $showCompletion) {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Installer Locked · UPI Gateway</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%234f46e5%27/%3E%3Cpath d=%27M18 5 8 18h7l-1 9 10-13h-7z%27 fill=%27white%27/%3E%3C/svg%3E">
         <style>
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 2rem; display: flex; align-items: center; justify-content: center; min-height: 80vh; }
             .card { background: #ffffff; max-width: 480px; width: 100%; padding: 2rem; border-radius: 1rem; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); border: 1px solid #e2e8f0; text-align: center; }
@@ -279,6 +280,7 @@ if (! file_exists($baseDir.'/vendor/autoload.php')) {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Setup Error · UPI Gateway</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%234f46e5%27/%3E%3Cpath d=%27M18 5 8 18h7l-1 9 10-13h-7z%27 fill=%27white%27/%3E%3C/svg%3E">
         <style>
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 2rem; display: flex; align-items: center; justify-content: center; min-height: 85vh; }
             .card { background: #ffffff; max-width: 600px; width: 100%; padding: 2.25rem; border-radius: 1rem; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); border: 1px solid #e2e8f0; }
@@ -333,6 +335,7 @@ try {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Setup Unavailable · UPI Gateway</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%234f46e5%27/%3E%3Cpath d=%27M18 5 8 18h7l-1 9 10-13h-7z%27 fill=%27white%27/%3E%3C/svg%3E">
         <style>
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 2rem; display: flex; align-items: center; justify-content: center; min-height: 80vh; }
             .card { background: #ffffff; max-width: 480px; width: 100%; padding: 2rem; border-radius: 1rem; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); border: 1px solid #e2e8f0; text-align: center; }
@@ -680,6 +683,7 @@ if (! $allPassed) {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Install · UPI Gateway</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%234f46e5%27/%3E%3Cpath d=%27M18 5 8 18h7l-1 9 10-13h-7z%27 fill=%27white%27/%3E%3C/svg%3E">
     <style>
         * { box-sizing: border-box; }
         :root { color-scheme: light; }
